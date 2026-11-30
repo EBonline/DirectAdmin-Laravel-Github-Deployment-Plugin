@@ -1,7 +1,8 @@
 // Shapes of the JSON API (plugin/src/UserApi.php, AdminApi.php). Keys mirror the PHP
 // side, which stores and returns snake_case.
 
-export type Environment = 'testing' | 'production'
+/** testing follows a branch, staging follows pre-releases, production follows releases (Site::ENVIRONMENTS). */
+export type Environment = 'testing' | 'staging' | 'production'
 
 export type DeployStatus = 'success' | 'running' | 'queued' | 'failed' | 'failed_after_activation'
 
@@ -192,7 +193,7 @@ export interface RepoCheck {
 
 export interface Refs {
   site: Site
-  kind: 'release' | 'commit'
+  kind: 'release' | 'prerelease' | 'commit'
   items: Target[]
   current_target: string | null
 }

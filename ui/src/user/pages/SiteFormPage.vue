@@ -97,9 +97,20 @@ const normalizedRepo = computed(() => normalizeRepo(form.repo))
 
 /** Values shown in the explanation; null while the field is empty or invalid, so generic wording is shown instead. */
 const createHost = computed(() => (isHostname(host.value) ? host.value : null))
-const createBranch = computed(() => {
-  const b = form.branch.trim() || 'main'
-  return isBranch(b) ? b : null
+/** The branch as saved: empty is main for testing, any branch for staging (''), and unused for production. */
+const branchValue = computed(() => (form.environment === 'staging' ? form.branch.trim() : form.branch.trim() || 'main'))
+const branchValid = computed(() => form.environment === 'production' || branchValue.value === '' || isBranch(branchValue.value))
+const createBranch = computed(() => (form.environment !== 'production' && branchValue.value !== '' && branchValid.value ? branchValue.value : null))
+
+const autoDeployHint = computed(() => {
+  switch (form.environment) {
+    case 'testing':
+      return `New commits on ${form.branch.trim() || 'main'} are deployed within a few minutes.`
+    case 'staging':
+      return `New pre-releases${createBranch.value ? ` on ${createBranch.value}` : ''} are deployed within a few minutes of being published.`
+    default:
+      return 'New releases are deployed within a few minutes of being published.'
+  }
 })
 
 // ---------------------------------------------------------------- Node.js
@@ -176,7 +187,7 @@ function check(field: string): void {
       msg = form.repo.trim() === '' ? 'Enter the GitHub repository.' : normalizedRepo.value ? null : 'Use the form owner/repository (or paste the GitHub URL).'
       break
     case 'branch':
-      msg = form.environment === 'testing' && !isBranch(form.branch.trim() || 'main') ? 'Enter a valid branch name.' : null
+      msg = branchValid.value ? null : 'Enter a valid branch name.'
       break
     case 'keep_releases': {
       const max = m?.max_keep ?? 20
@@ -230,8 +241,8 @@ const repoCheck = reactive({ state: 'idle' as 'idle' | 'busy' | 'ok' | 'err', me
 
 async function checkRepo(force = false): Promise<void> {
   const repo = normalizedRepo.value
-  const branch = form.branch.trim() || 'main'
-  if (!repo || (form.environment === 'testing' && !isBranch(branch)) || (form.site_token.trim() !== '' && !isToken(form.site_token.trim()))) {
+  const branch = branchValue.value
+  if (!repo || !branchValid.value || (form.site_token.trim() !== '' && !isToken(form.site_token.trim()))) {
     repoCheck.state = 'idle'
     return
   }
@@ -269,9 +280,19 @@ async function checkRepo(force = false): Promise<void> {
   }
 }
 
+// A new staging site deploys pre-releases from any branch unless one is chosen, so the
+// untouched testing default (main) is cleared, and put back when switching back to testing.
+let branchCleared = false
 watch(
   () => form.environment,
-  () => {
+  (env) => {
+    if (isNew.value && env === 'staging' && form.branch.trim() === 'main') {
+      form.branch = ''
+      branchCleared = true
+    } else if (env === 'testing' && branchCleared && form.branch === '') {
+      form.branch = 'main'
+      branchCleared = false
+    }
     if (normalizedRepo.value) {
       void checkRepo()
     }
@@ -396,6 +417,10 @@ const back = computed(() => (siteId ? { to: { name: 'site', query: { site: siteI
             <input v-model="form.environment" type="radio" name="environment" value="testing" />
             <span><strong>Testing</strong><span class="gd-muted">Every new commit on a branch.</span></span>
           </label>
+          <label class="gd-choice" :class="{ 'is-selected': form.environment === 'staging' }">
+            <input v-model="form.environment" type="radio" name="environment" value="staging" />
+            <span><strong>Staging</strong><span class="gd-muted">Every new GitHub pre-release, optionally only from one branch.</span></span>
+          </label>
           <label class="gd-choice" :class="{ 'is-selected': form.environment === 'production' }">
             <input v-model="form.environment" type="radio" name="environment" value="production" />
             <span><strong>Production</strong><span class="gd-muted">Every new published GitHub release (drafts and pre-releases are skipped).</span></span>
@@ -418,18 +443,27 @@ const back = computed(() => (siteId ? { to: { name: 'site', query: { site: siteI
           />
           <template v-if="normalizedRepo && normalizedRepo !== form.repo.trim()" #hint>Saved as <code>{{ normalizedRepo }}</code>.</template>
         </FormField>
-        <FormField v-if="form.environment === 'testing'" id="gd-branch" label="Branch" :error="errors.branch">
+        <FormField
+          v-if="form.environment !== 'production'"
+          id="gd-branch"
+          label="Branch"
+          :optional="form.environment === 'staging'"
+          :error="errors.branch"
+        >
           <input
             id="gd-branch"
             v-model="form.branch"
             type="text"
-            placeholder="main"
+            :placeholder="form.environment === 'staging' ? 'any branch' : 'main'"
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
             :aria-invalid="!!errors.branch"
             @blur="check('branch'), checkRepo()"
           />
+          <template v-if="form.environment === 'staging' && !errors.branch" #hint>
+            Only pre-releases whose tag is on this branch. Leave empty for any branch.
+          </template>
         </FormField>
       </div>
       <div v-if="repoCheck.state !== 'idle'" class="gd-check-status" :class="`is-${repoCheck.state}`" role="status" style="margin: -6px 0 14px">
@@ -446,11 +480,7 @@ const back = computed(() => (siteId ? { to: { name: 'site', query: { site: siteI
         <span>
           Deploy automatically
           <span class="gd-hint" style="display: block; margin: 0">
-            {{
-              form.environment === 'testing'
-                ? `New commits on ${form.branch || 'the branch'} are deployed within a few minutes.`
-                : 'New releases are deployed within a few minutes of being published.'
-            }}
+            {{ autoDeployHint }}
             When off, you deploy by hand and the site page tells you when something new is available.
           </span>
         </span>
@@ -565,7 +595,7 @@ const back = computed(() => (siteId ? { to: { name: 'site', query: { site: siteI
             <tr><td><code>$DEPLOY_PHP</code>, <code>$DEPLOY_COMPOSER</code></td><td>The selected PHP binary and Composer</td></tr>
             <tr><td><code>$DEPLOY_COMMIT</code>, <code>$DEPLOY_BRANCH</code>, <code>$DEPLOY_TAG</code></td><td>What is being deployed</td></tr>
             <tr><td><code>$DEPLOY_COMMIT_MESSAGE</code>, <code>$DEPLOY_AUTHOR</code></td><td>Commit details</td></tr>
-            <tr><td><code>$DEPLOY_ENVIRONMENT</code>, <code>$DEPLOY_MANUAL</code></td><td><code>testing</code>/<code>production</code>; <code>1</code> when started by hand</td></tr>
+            <tr><td><code>$DEPLOY_ENVIRONMENT</code>, <code>$DEPLOY_MANUAL</code></td><td><code>testing</code>/<code>staging</code>/<code>production</code>; <code>1</code> when started by hand</td></tr>
             <tr><td><code>$FORGE_*</code></td><td>Forge-compatible aliases (<code>FORGE_RELEASE_DIRECTORY</code>, <code>FORGE_PHP</code>, …)</td></tr>
           </tbody>
         </table>
@@ -609,7 +639,7 @@ const back = computed(() => (siteId ? { to: { name: 'site', query: { site: siteI
             <div class="gd-step-title">Access check on GitHub</div>
             <p class="gd-muted">
               We check that <template v-if="normalizedRepo"><code>{{ normalizedRepo }}</code></template><template v-else>the repository</template>
-              <template v-if="form.environment === 'testing' && createBranch"> (branch <code>{{ createBranch }}</code>)</template>
+              <template v-if="createBranch"> (branch <code>{{ createBranch }}</code>)</template>
               can be reached with {{ form.site_token.trim() !== '' ? 'the token entered above' : 'your default token from Settings' }}.
               If it can't, nothing is saved and the form shows why.
             </p>
@@ -637,11 +667,15 @@ const back = computed(() => (siteId ? { to: { name: 'site', query: { site: siteI
               <template v-if="form.environment === 'testing'">
                 the latest commit on <template v-if="createBranch"><code>{{ createBranch }}</code></template><template v-else>the branch</template>
               </template>
+              <template v-else-if="form.environment === 'staging'">
+                the latest published GitHub pre-release<template v-if="createBranch"> on <code>{{ createBranch }}</code></template>
+              </template>
               <template v-else>the latest published GitHub release</template>
               is checked out into <template v-if="basePreview"><code>{{ basePreview }}/releases/</code></template><template v-else>a new
               release directory</template> and the deploy script runs. <code>current</code> switches to the new release only when the
               script reaches <code>$ACTIVATE_RELEASE()</code> without errors.
               <template v-if="form.environment === 'production'">If there is no release yet, it starts when you publish one.</template>
+              <template v-else-if="form.environment === 'staging'">If there is no pre-release yet, it starts when you publish one.</template>
             </p>
           </div>
         </li>

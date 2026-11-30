@@ -98,8 +98,9 @@ function busyReason(s: SiteStatus): string | undefined {
           <div class="gd-step-body">
             <div class="gd-step-title">Add your first site</div>
             <p>
-              Choose a domain and a repository. A <strong>testing</strong> site deploys every new commit on a branch; a
-              <strong>production</strong> site deploys every new GitHub release.
+              Choose a domain and a repository. A <strong>testing</strong> site deploys every new commit on a branch, a
+              <strong>staging</strong> site every new GitHub pre-release, and a <strong>production</strong> site every new GitHub
+              release.
               <RouterLink v-if="r.data.value.has_token" :to="{ name: 'edit' }">Add a site →</RouterLink>
             </p>
           </div>
@@ -168,7 +169,8 @@ function busyReason(s: SiteStatus): string | undefined {
       </table>
     </div>
     <p class="gd-hint">
-      Testing sites deploy every new commit on their branch; production sites deploy every new GitHub release.
+      Testing sites deploy every new commit on their branch, staging sites every new GitHub pre-release, and production sites
+      every new GitHub release.
       GitHub is checked every {{ r.data.value.poll_interval }} minutes, and this page updates by itself.
     </p>
   </template>

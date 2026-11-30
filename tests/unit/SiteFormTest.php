@@ -76,6 +76,42 @@ final class SiteFormTest extends TestCase
         self::assertArrayHasKey('keep_releases', $this->submit(['keep_releases' => '0'])[1]);
     }
 
+    public function testEnvironmentsAndBranch(): void
+    {
+        // Testing: an empty branch means main.
+        [$site, $errors] = $this->submit(['branch' => '']);
+        self::assertSame([], $errors);
+        self::assertSame('main', $site->branch);
+        self::assertSame('branch main', $site->sourceLabel());
+
+        // Staging: an empty branch means pre-releases from any branch.
+        [$site, $errors] = $this->submit(['environment' => 'staging', 'branch' => '']);
+        self::assertSame([], $errors);
+        self::assertSame('staging', $site->environment);
+        self::assertSame('', $site->branch);
+        self::assertTrue($site->followsReleases());
+        self::assertSame('latest pre-release', $site->sourceLabel());
+
+        [$site, $errors] = $this->submit(['environment' => 'staging', 'branch' => 'dev']);
+        self::assertSame([], $errors);
+        self::assertSame('latest pre-release on dev', $site->sourceLabel());
+        self::assertArrayHasKey('branch', $this->submit(['environment' => 'staging', 'branch' => '--upload-pack=x'])[1]);
+
+        // Production ignores the branch; unknown environments become testing.
+        self::assertSame([], $this->submit(['environment' => 'production', 'branch' => '--x'])[1]);
+        self::assertSame('testing', $this->submit(['environment' => 'qa'])[0]->environment);
+    }
+
+    public function testSiteEnvironmentRoundTrip(): void
+    {
+        $site = Site::fromArray(['environment' => 'staging', 'branch' => '']);
+        self::assertSame('staging', $site->environment);
+        self::assertSame('', $site->branch);
+        self::assertSame('staging', Site::fromArray($site->toArray())->environment);
+        self::assertSame('testing', Site::fromArray(['environment' => 'acceptance'])->environment);
+        self::assertSame('testing', Site::fromArray([])->environment);
+    }
+
     public function testRejectsBasePathEscapingHomeThroughSymlink(): void
     {
         symlink('/tmp', $this->ud->home . '/escape');

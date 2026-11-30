@@ -6,6 +6,9 @@ namespace GitDeploy;
 
 final class Site
 {
+    /** testing follows a branch, staging follows pre-releases, production follows releases. */
+    public const ENVIRONMENTS = ['testing', 'staging', 'production'];
+
     public string $id = '';
     public string $hostname = '';
     public string $basePath = '';
@@ -28,7 +31,7 @@ final class Site
         $s->hostname = (string) ($a['hostname'] ?? '');
         $s->basePath = (string) ($a['base_path'] ?? '');
         $s->webDir = (string) ($a['web_dir'] ?? 'public');
-        $s->environment = ($a['environment'] ?? '') === 'production' ? 'production' : 'testing';
+        $s->environment = self::environment($a['environment'] ?? null);
         $s->repo = (string) ($a['repo'] ?? '');
         $s->branch = (string) ($a['branch'] ?? 'main');
         $s->autoDeploy = (bool) ($a['auto_deploy'] ?? true);
@@ -59,9 +62,26 @@ final class Site
         ];
     }
 
+    /** A known environment, or testing. */
+    public static function environment(mixed $value): string
+    {
+        return in_array($value, self::ENVIRONMENTS, true) ? $value : 'testing';
+    }
+
     public function isProduction(): bool
     {
         return $this->environment === 'production';
+    }
+
+    public function isStaging(): bool
+    {
+        return $this->environment === 'staging';
+    }
+
+    /** Deploys tags of GitHub releases (production) or pre-releases (staging) rather than a branch head. */
+    public function followsReleases(): bool
+    {
+        return $this->isProduction() || $this->isStaging();
     }
 
     public function currentPath(): string
@@ -83,6 +103,10 @@ final class Site
     /** What this site follows, for display. */
     public function sourceLabel(): string
     {
-        return $this->isProduction() ? 'latest release' : 'branch ' . $this->branch;
+        return match ($this->environment) {
+            'production' => 'latest release',
+            'staging' => 'latest pre-release' . ($this->branch !== '' ? ' on ' . $this->branch : ''),
+            default => 'branch ' . $this->branch,
+        };
     }
 }

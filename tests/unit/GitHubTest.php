@@ -29,6 +29,20 @@ final class GitHubTest extends TestCase
         self::assertNull($r['sha']);
     }
 
+    public function testPrereleaseCandidates(): void
+    {
+        $tags = array_column(GitHub::prereleaseCandidates([
+            ['tag_name' => 'v2.0.0-rc2', 'prerelease' => true, 'draft' => true],
+            ['tag_name' => 'v2.0.0-rc1', 'prerelease' => true],
+            ['tag_name' => 'v1.9.0', 'prerelease' => false],
+            ['tag_name' => '--bad..tag', 'prerelease' => true],
+            ['name' => 'no tag', 'prerelease' => true],
+            'not a release',
+            ['tag_name' => 'v1.9.0-beta', 'prerelease' => true],
+        ]), 'id');
+        self::assertSame(['v2.0.0-rc1', 'v1.9.0-beta'], $tags);
+    }
+
     public function testMissingTokenIsReported(): void
     {
         $this->expectException(GitHubException::class);

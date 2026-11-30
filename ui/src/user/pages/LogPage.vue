@@ -9,7 +9,7 @@ import StatusBadge from '../../components/StatusBadge.vue'
 import { useNow } from '../../composables/clock'
 import { announceFinished, setTabStatus } from '../../composables/deploys'
 import { useLogStream } from '../../composables/logstream'
-import { capitalize, clock, dateTime, duration } from '../../utils/format'
+import { capitalize, clock, dateTime, duration, sourceNoun } from '../../utils/format'
 
 const route = useRoute()
 const siteId = String(route.query.site ?? '')
@@ -71,7 +71,7 @@ watch(stream.running, (running, was) => {
         <strong>{{ entry.type === 'rollback' ? 'Rollback failed.' : 'Deployment failed.' }}</strong> {{ entry.error }}
         <template v-if="entry.type === 'deploy'">
           The site keeps running the previous release. Fix the problem (the log below shows where it stopped), then push a new
-          {{ entry.environment === 'production' ? 'release' : 'commit' }} or deploy again.
+          {{ sourceNoun(entry.environment) }} or deploy again.
         </template>
       </Alert>
     </template>

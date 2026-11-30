@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ago, bytes, clock, duration, statusInfo, trim } from '../src/utils/format'
+import { ago, bytes, clock, duration, sourceNoun, statusInfo, trim } from '../src/utils/format'
 import { defaultBase, domainOwner, isBranch, isSha, normalizeRepo } from '../src/utils/validate'
 
 describe('format', () => {
@@ -21,6 +21,13 @@ describe('format', () => {
     expect(clock(7)).toBe('0:07')
     expect(clock(83)).toBe('1:23')
     expect(clock(3723)).toBe('1:02:03')
+  })
+
+  it('names what each environment deploys', () => {
+    expect(sourceNoun('testing')).toBe('commit')
+    expect(sourceNoun('staging')).toBe('pre-release')
+    expect(sourceNoun('production')).toBe('release')
+    expect(sourceNoun(undefined)).toBe('commit')
   })
 
   it('labels statuses', () => {

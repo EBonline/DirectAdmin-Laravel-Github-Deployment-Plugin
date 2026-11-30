@@ -32,7 +32,7 @@ final class SiteForm
             $errors['hostname'] = 'This is not one of your domains or a subdomain of one.';
         }
 
-        $site->environment = $req->input('environment') === 'production' ? 'production' : 'testing';
+        $site->environment = Site::environment($req->input('environment'));
 
         $repoInput = trim($req->input('repo'));
         $repo = Validate::repo($repoInput);
@@ -41,9 +41,10 @@ final class SiteForm
             $errors['repo'] = 'Use the form owner/repository (or paste the GitHub URL).';
         }
 
+        // Staging: the branch only narrows which pre-releases are deployed; empty means any branch.
         $branch = trim($req->input('branch'));
-        $site->branch = $branch !== '' ? $branch : 'main';
-        if (!$site->isProduction() && !Validate::branch($site->branch)) {
+        $site->branch = $branch !== '' || $site->isStaging() ? $branch : 'main';
+        if (!$site->isProduction() && $site->branch !== '' && !Validate::branch($site->branch)) {
             $errors['branch'] = 'Enter a valid branch name.';
         }
 

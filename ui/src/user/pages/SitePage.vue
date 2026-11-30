@@ -20,7 +20,7 @@ import { isBusy, useDeployWatch } from '../../composables/deploys'
 import { reportError, usePolling, useResource } from '../../composables/resource'
 import { toasts } from '../../composables/toasts'
 import { api } from '../../services'
-import { capitalize, dateTime, duration, trim } from '../../utils/format'
+import { capitalize, dateTime, duration, sourceNoun, trim } from '../../utils/format'
 
 const route = useRoute()
 const id = String(route.query.site ?? '')
@@ -31,8 +31,21 @@ const busy = computed(() => (d.value ? isBusy(d.value) : false))
 const poll = usePolling(r.refresh, () => (busy.value ? 3000 : 20000))
 useDeployWatch(() => (d.value ? [d.value] : null))
 
-const isProd = computed(() => d.value?.site.environment === 'production')
-const kind = computed(() => (isProd.value ? 'release' : 'commit'))
+/** Production and staging sites deploy tags of (pre-)releases; testing sites deploy commits. */
+const followsTags = computed(() => (d.value?.site.environment ?? 'testing') !== 'testing')
+const kind = computed(() => sourceNoun(d.value?.site.environment))
+const deployLatestLabel = computed(() => {
+  const s = d.value?.site
+  return !s ? '' : s.environment === 'testing' ? `latest commit on ${s.branch}` : `latest ${kind.value}`
+})
+/** Shown when GitHub was checked and has nothing this site would deploy. */
+const noRemoteText = computed(() => {
+  const s = d.value?.site
+  if (!s || s.environment === 'testing') {
+    return 'Unknown'
+  }
+  return `No published ${kind.value}${s.environment === 'staging' && s.branch ? ` on ${s.branch}` : ''} yet`
+})
 const busyReason = computed(() => (d.value?.running ? 'A deployment is running' : d.value?.queued ? 'An action is already queued' : undefined))
 const docrootOk = computed(() => d.value?.docroot?.ok === true)
 const showAllHistory = ref(false)
@@ -155,8 +168,12 @@ function repoUrl(repo: string): string {
             <div class="gd-step-title">First deployment</div>
             <p v-if="d.current_id" class="gd-muted">Release {{ d.current_id }} is live.</p>
             <p v-else-if="busy">In progress; see above.</p>
-            <p v-else-if="isProd && !d.remote">
-              This is a production site, so it deploys GitHub releases. Publish a release on GitHub, or
+            <p v-else-if="followsTags && !d.remote">
+              <template v-if="d.site.environment === 'staging'">
+                This is a staging site, so it deploys GitHub pre-releases<template v-if="d.site.branch">
+                  whose tag is on <code>{{ d.site.branch }}</code></template>. Publish a pre-release on GitHub, or
+              </template>
+              <template v-else>This is a production site, so it deploys GitHub releases. Publish a release on GitHub, or</template>
               <RouterLink :to="{ name: 'ref', query: { site: id } }">deploy a specific tag</RouterLink>.
             </p>
             <p v-else-if="d.last?.status === 'failed'" class="gd-err-text">
@@ -244,9 +261,9 @@ function repoUrl(repo: string): string {
       <h2>Deploy</h2>
       <div class="gd-btn-row">
         <AsyncButton variant="primary" icon="play" busy-label="Queueing…" :run="deployNow" :disabled="!d.has_token" reason="Add a GitHub token first">
-          Deploy {{ isProd ? 'latest release' : `latest commit on ${d.site.branch}` }}
+          Deploy {{ deployLatestLabel }}
         </AsyncButton>
-        <RouterLink class="gd-btn" :to="{ name: 'ref', query: { site: id } }"><Icon :name="isProd ? 'tag' : 'branch'" />Choose a {{ kind }}…</RouterLink>
+        <RouterLink class="gd-btn" :to="{ name: 'ref', query: { site: id } }"><Icon :name="followsTags ? 'tag' : 'branch'" />Choose a {{ kind }}…</RouterLink>
       </div>
       <p class="gd-hint" style="margin-top: 10px">
         A deployment is queued, starts within a minute, and is built next to the live release. Visitors switch to it only when
@@ -262,7 +279,7 @@ function repoUrl(repo: string): string {
             <dt>Release</dt>
             <dd><code>{{ d.current_id }}</code></dd>
             <template v-if="d.current">
-              <dt>{{ isProd ? 'Tag' : 'Commit' }}</dt>
+              <dt>{{ followsTags ? 'Tag' : 'Commit' }}</dt>
               <dd>
                 <a v-if="d.current.url" :href="d.current.url" target="_blank" rel="noopener"><code>{{ d.current.label }}</code></a>
                 <code v-else>{{ d.current.label }}</code>
@@ -286,14 +303,14 @@ function repoUrl(repo: string): string {
       <section class="gd-card">
         <h2>GitHub</h2>
         <dl class="gd-dl">
-          <dt>{{ isProd ? 'Latest release' : 'Branch head' }}</dt>
+          <dt>{{ followsTags ? `Latest ${kind}` : 'Branch head' }}</dt>
           <dd>
             <template v-if="d.remote">
               <a v-if="d.remote.url" :href="d.remote.url" target="_blank" rel="noopener"><code>{{ d.remote.label }}</code></a>
               <code v-else>{{ d.remote.label }}</code>
               <span class="gd-muted"> {{ trim(d.remote.message, 80) }}</span>
             </template>
-            <span v-else-if="d.last_poll" class="gd-muted">{{ isProd ? 'No published release yet' : 'Unknown' }}</span>
+            <span v-else-if="d.last_poll" class="gd-muted">{{ noRemoteText }}</span>
             <span v-else class="gd-muted">Not checked yet</span>
           </dd>
           <dt>Checked</dt>
@@ -361,7 +378,7 @@ function repoUrl(repo: string): string {
         <thead>
           <tr>
             <th>Release</th>
-            <th>{{ isProd ? 'Tag' : 'Commit' }}</th>
+            <th>{{ followsTags ? 'Tag' : 'Commit' }}</th>
             <th class="gd-hide-sm">Deployed</th>
             <th><span class="gd-sr">Actions</span></th>
           </tr>

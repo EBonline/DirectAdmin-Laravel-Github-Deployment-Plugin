@@ -253,6 +253,56 @@ runner >/dev/null
 assert_eq "$(json "$PSTATE" history.0.label)" v1.1.0 "Deploy now deploys the latest release"
 assert_eq "$(live "$PB")" "<?php echo 'version 6';" "production serves v1.1.0"
 
+section "Staging: deploys the newest pre-release, optionally only one on its branch"
+SB=$HOME_DIR/domains/example.test/apps/staging
+SSTATE=$DATA/state/staging-example-test.json
+"$PHP" -r '
+$d = json_decode(file_get_contents($argv[1]), true);
+$d["sites"]["staging-example-test"] = array_replace($d["sites"]["example-test"], ["id" => "staging-example-test", "hostname" => "staging.example.test", "base_path" => $argv[2], "environment" => "staging", "branch" => "dev", "auto_deploy" => true, "keep_releases" => 3]);
+file_put_contents($argv[1], json_encode($d, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));' "$DATA/sites.json" "$SB"
+# dev branches off v1.0.0, so v2.0.0-rc1 (tagged on main's head earlier) is not on dev.
+git -C "$WORK" checkout --quiet -b dev "$SHA2"
+echo "<?php echo 'version dev';" > "$WORK/public/index.php"
+git -C "$WORK" commit --quiet -am "Dev work"
+git -C "$WORK" tag v1.2.0-rc1
+git -C "$WORK" push --quiet origin dev v1.2.0-rc1 2>/dev/null
+git -C "$WORK" checkout --quiet main
+cat > "$T/fake/releases.json" <<JSON
+[{"tag_name":"v1.0.0"},
+ {"tag_name":"v1.1.0","name":"Minor"},
+ {"tag_name":"v1.2.0-rc1","prerelease":true},
+ {"tag_name":"v2.0.0-rc1","prerelease":true}]
+JSON
+runner --site=staging-example-test >/dev/null
+assert_eq "$(json "$SSTATE" history.0.status)" success "pre-release deployed"
+assert_eq "$(json "$SSTATE" history.0.label)" v1.2.0-rc1 "the newest pre-release on dev (a newer one on main and full releases are ignored)"
+assert_eq "$(live "$SB")" "<?php echo 'version dev';" "staging serves the pre-release's commit"
+assert_contains "$(lastlog staging-example-test "$SSTATE")" "on [] tag [v1.2.0-rc1] env staging" "DEPLOY_TAG and DEPLOY_ENVIRONMENT=staging are set"
+assert_contains "$(cat "$T/fake/requests.log")" "/compare/dev...v2.0.0-rc1" "the branch is checked with the compare API"
+: > "$T/fake/requests.log"
+runner --site=staging-example-test >/dev/null
+assert_eq "$(json "$SSTATE" history | "$PHP" -r 'echo count(json_decode(stream_get_contents(STDIN), true));')" 1 "no change: nothing is deployed"
+assert_contains "$(cat "$T/fake/requests.log")" "304 /repos/acme/app/releases" "conditional request answered with 304"
+assert_not_contains "$(cat "$T/fake/requests.log")" "/compare/" "no branch checks when nothing changed"
+OUT=$(api refs "site=staging-example-test")
+assert_eq "$(jget "$OUT" kind)" prerelease "the refs page knows it lists pre-releases"
+assert_eq "$(jget "$OUT" items | "$PHP" -r 'echo implode(",", array_column(json_decode(stream_get_contents(STDIN), true), "id"));')" "v2.0.0-rc1,v1.2.0-rc1" "it lists only pre-releases"
+json "$DATA/sites.json" sites.staging-example-test.branch --set '"nope"'
+runner --site=staging-example-test >/dev/null
+assert_contains "$(json "$SSTATE" poll_error)" "Branch nope was not found" "a missing branch is reported"
+json "$DATA/sites.json" sites.staging-example-test.branch --set '""'
+runner --site=staging-example-test >/dev/null
+assert_eq "$(json "$SSTATE" history.0.label)" v2.0.0-rc1 "without a branch, the newest pre-release from any branch is deployed"
+assert_eq "$(live "$SB")" "<?php echo 'version 6';" "staging serves v2.0.0-rc1"
+echo '{"action":"deploy_ref","ref":"v1.0.0"}' > "$DATA/queue/staging-example-test.json"
+runner --site=staging-example-test >/dev/null
+assert_eq "$(json "$SSTATE" history.0.label)" v1.0.0 "any tag can be deployed by hand"
+assert_eq "$(live "$PB")" "<?php echo 'version 6';" "production still serves v1.1.0"
+"$PHP" -r '
+$d = json_decode(file_get_contents($argv[1]), true);
+unset($d["sites"]["staging-example-test"]);
+file_put_contents($argv[1], json_encode($d, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));' "$DATA/sites.json"
+
 section "Concurrent runs never deploy the same site twice"
 touch "$WORK/SLOW_BUILD"
 commit "Slow" 7 >/dev/null
@@ -418,6 +468,12 @@ OUT=$(api check_repo "" '{"repo":"acme/app","environment":"testing","branch":"ma
 assert_contains "$OUT" "acme/app is accessible. Branch main found" "the live repository check reports access"
 OUT=$(api check_repo "" '{"repo":"acme/app","environment":"testing","branch":"nope"}')
 assert_contains "$OUT" '"branch":"Branch nope was not found' "the live repository check reports a missing branch"
+OUT=$(api check_repo "" '{"repo":"acme/app","environment":"staging","branch":"dev"}')
+assert_contains "$OUT" "acme/app is accessible. Latest pre-release on dev: v1.2.0-rc1." "the live check of a staging site names the newest pre-release on its branch"
+OUT=$(api check_repo "" '{"repo":"acme/app","environment":"staging","branch":""}')
+assert_contains "$OUT" "acme/app is accessible. Latest pre-release: v2.0.0-rc1." "without a branch, it names the newest pre-release"
+OUT=$(api check_repo "" '{"repo":"acme/app","environment":"staging","branch":"nope"}')
+assert_contains "$OUT" '"branch":"Branch nope was not found' "and reports a missing branch"
 OUT=$(api deploy "" '{"site":"other-test"}')
 assert_contains "$OUT" "Deployment queued" "Deploy now queues a request"
 assert_eq "$(json "$DATA/queue/other-test.json" action)" deploy "queue file written"
