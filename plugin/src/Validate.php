@@ -50,6 +50,21 @@ final class Validate
             && preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/', $host) === 1;
     }
 
+    /**
+     * The folder in the base path that holds a site's shared paths: one plain name that is not
+     * part of the release layout or the domain's web roots, or '' for the base path itself.
+     */
+    public static function sharedDir(string $name): bool
+    {
+        return $name === '' || (
+            strlen($name) <= 100
+            && preg_match('/^[A-Za-z0-9._-]+$/', $name) === 1
+            && $name !== '.'
+            && $name !== '..'
+            && !in_array($name, Site::RESERVED_NAMES, true)
+        );
+    }
+
     /** Fine-grained (github_pat_…) and classic (ghp_…) tokens. */
     public static function token(string $token): bool
     {

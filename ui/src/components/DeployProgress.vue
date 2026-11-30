@@ -7,7 +7,7 @@ import type { SiteStatus } from '../api/types'
 import { useNow } from '../composables/clock'
 import { toasts } from '../composables/toasts'
 import { api } from '../services'
-import { clock, duration, entryTitle, shortSha } from '../utils/format'
+import { clock, duration, entryTitle, shortSha, sourceNoun } from '../utils/format'
 import Alert from './Alert.vue'
 import AsyncButton from './AsyncButton.vue'
 import Icon from './Icon.vue'
@@ -40,7 +40,9 @@ const queuedLabel = computed(() => {
     case 'deploy_ref':
       return `Deploy ${q.ref && q.ref.length === 40 ? shortSha(q.ref) : (q.ref ?? '')}`
     default:
-      return site.value.environment === 'production' ? 'Deploy the latest release' : `Deploy the latest commit on ${site.value.branch}`
+      return site.value.environment === 'testing'
+        ? `Deploy the latest commit on ${site.value.branch}`
+        : `Deploy the latest ${sourceNoun(site.value.environment)}`
   }
 })
 

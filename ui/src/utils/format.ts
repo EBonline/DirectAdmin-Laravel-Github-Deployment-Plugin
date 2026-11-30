@@ -1,4 +1,4 @@
-import type { DeployStatus, HistoryEntry } from '../api/types'
+import type { DeployStatus, Environment, HistoryEntry } from '../api/types'
 
 /** "just now", "12s ago", "5 min ago", "3 h ago", "2 d ago"; `ts` and `now` in unix seconds. */
 export function ago(ts: number | null | undefined, now: number): string {
@@ -90,6 +90,18 @@ export function statusInfo(status: DeployStatus | null | undefined): { label: st
 /** One line describing a history entry, e.g. "v1.2.0" or "rollback to release 2611241430". */
 export function entryTitle(e: HistoryEntry): string {
   return e.type === 'rollback' ? `rollback to release ${e.release}` : (e.label ?? '')
+}
+
+/** What a site of this environment deploys: a commit (testing), a pre-release (staging) or a release (production). */
+export function sourceNoun(environment: Environment | null | undefined): 'commit' | 'pre-release' | 'release' {
+  switch (environment) {
+    case 'production':
+      return 'release'
+    case 'staging':
+      return 'pre-release'
+    default:
+      return 'commit'
+  }
 }
 
 export function capitalize(s: string | null | undefined): string {

@@ -170,7 +170,7 @@ final class Worker
             $out[] = [
                 'id' => $str($s['id'] ?? null, 64),
                 'hostname' => $str($s['hostname'] ?? null, 253),
-                'environment' => ($s['environment'] ?? '') === 'production' ? 'production' : 'testing',
+                'environment' => Site::environment($s['environment'] ?? null),
                 'repo' => $str($s['repo'] ?? null, 150),
                 'source' => $str($s['source'] ?? null, 220),
                 'auto_deploy' => (bool) ($s['auto_deploy'] ?? false),

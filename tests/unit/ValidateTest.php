@@ -32,6 +32,16 @@ final class ValidateTest extends TestCase
         }
     }
 
+    public function testSharedDir(): void
+    {
+        foreach (['', 'shared', 'data', '.shared', 'app-data_1'] as $ok) {
+            self::assertTrue(Validate::sharedDir($ok), $ok);
+        }
+        foreach (['releases', 'current', 'public_html', 'private_html', 'a/b', '/shared', '.', '..', 'x y', '$(id)'] as $bad) {
+            self::assertFalse(Validate::sharedDir($bad), $bad);
+        }
+    }
+
     public function testShaHostnameToken(): void
     {
         self::assertTrue(Validate::sha('a1b2c3d'));

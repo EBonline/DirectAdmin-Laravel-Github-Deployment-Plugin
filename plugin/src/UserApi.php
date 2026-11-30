@@ -125,6 +125,8 @@ final class UserApi extends JsonApi
             'php_versions' => $this->phpVersions(),
             'max_keep' => $this->settings->int('max_keep_releases'),
             'max_shared' => SiteForm::MAX_SHARED,
+            // A live release links to the shared paths where they are, so the folder stays (see SiteForm).
+            'shared_dir_locked' => $existing !== null && (new Releases($existing->basePath))->currentId() !== null,
             'site_token' => $siteToken !== null ? Credentials::mask($siteToken) : null,
             'has_default_token' => $this->creds->defaultToken() !== null,
             'home' => $this->ud->home,
@@ -164,12 +166,21 @@ final class UserApi extends JsonApi
             throw new ApiError(400, 'no_token', 'Add a GitHub token under Settings first.');
         }
         $gh = new GitHub($this->env->apiBase(), $token);
-        $items = $site->isProduction() ? $gh->releases($site->repo) : $gh->commits($site->repo, $site->branch);
+        $items = match ($site->environment) {
+            'production' => $gh->releases($site->repo),
+            // Not narrowed to the branch: that would take one GitHub request per pre-release.
+            'staging' => array_values(array_filter($gh->releases($site->repo), static fn (array $t): bool => $t['prerelease'])),
+            default => $gh->commits($site->repo, $site->branch),
+        };
         $state = State::read($this->ud, $site->id);
         $current = State::entryForRelease($state, (new Releases($site->basePath))->currentId());
         return [
             'site' => $this->siteDto($site),
-            'kind' => $site->isProduction() ? 'release' : 'commit',
+            'kind' => match ($site->environment) {
+                'production' => 'release',
+                'staging' => 'prerelease',
+                default => 'commit',
+            },
             'items' => $items,
             'current_target' => $current['target_id'] ?? null,
         ];
@@ -359,7 +370,7 @@ final class UserApi extends JsonApi
         $token = $tokenInput !== ''
             ? $tokenInput
             : ($existing === null || $clearToken ? $this->creds->defaultToken() : $this->creds->tokenFor($existing->id));
-        $this->verifyAccess($site->repo, $site->isProduction(), $site->branch, $token);
+        $this->verifyAccess($site->repo, self::branchToCheck($site->environment, $site->branch), $token);
 
         if ($existing === null) {
             $site->id = $this->sites->newId($site->hostname);
@@ -399,9 +410,10 @@ final class UserApi extends JsonApi
         if ($repo === null) {
             throw ApiError::validation(['repo' => 'Use the form owner/repository (or paste the GitHub URL).']);
         }
-        $production = self::str($p, 'environment') === 'production';
-        $branch = self::str($p, 'branch') !== '' ? self::str($p, 'branch') : 'main';
-        if (!$production && !Validate::branch($branch)) {
+        $environment = Site::environment(self::str($p, 'environment'));
+        // As in SiteForm: an empty branch is main for testing and any branch for staging.
+        $branch = self::str($p, 'branch') !== '' || $environment === 'staging' ? self::str($p, 'branch') : 'main';
+        if ($environment !== 'production' && $branch !== '' && !Validate::branch($branch)) {
             throw ApiError::validation(['branch' => 'Enter a valid branch name.']);
         }
         $tokenInput = self::str($p, 'site_token');
@@ -413,13 +425,29 @@ final class UserApi extends JsonApi
             $siteId !== '' && empty($p['clear_site_token']) && preg_match(UserData::ID_PATTERN, $siteId) === 1 => $this->creds->tokenFor($siteId),
             default => $this->creds->defaultToken(),
         };
-        $info = $this->verifyAccess($repo, $production, $branch, $token);
-        if ($production) {
+        $info = $this->verifyAccess($repo, self::branchToCheck($environment, $branch), $token);
+        if ($environment === 'production') {
             $latest = (new GitHub($this->env->apiBase(), $token))->latestRelease($repo)['target'];
             $info['latest_release'] = $latest;
             $message = $latest !== null
                 ? "{$info['repo']} is accessible. Latest release: {$latest['label']}."
                 : "{$info['repo']} is accessible. It has no published release yet; the first deployment starts when you publish one.";
+        } elseif ($environment === 'staging') {
+            try {
+                $latest = (new GitHub($this->env->apiBase(), $token))->latestPrerelease($repo, $branch)['target'];
+            } catch (GitHubException $e) {
+                $field = match (true) {
+                    $e->getCode() === 401 => 'site_token',
+                    str_starts_with($e->getMessage(), 'Branch ') => 'branch',
+                    default => 'repo',
+                };
+                throw ApiError::validation([$field => $e->getMessage()], $e->getMessage());
+            }
+            $info['latest_release'] = $latest;
+            $on = $branch !== '' ? " on {$branch}" : '';
+            $message = $latest !== null
+                ? "{$info['repo']} is accessible. Latest pre-release{$on}: {$latest['label']}."
+                : "{$info['repo']} is accessible. It has no published pre-release{$on} yet; the first deployment starts when you publish one.";
         } else {
             $head = $info['branch_head'];
             $message = "{$info['repo']} is accessible. Branch {$branch} found (latest commit {$head['label']}"
@@ -464,10 +492,10 @@ final class UserApi extends JsonApi
     {
         $site = $this->site(self::str($p, 'site'));
         $ref = self::str($p, 'ref');
-        $ref = $site->isProduction() ? $ref : strtolower($ref);
-        $valid = $site->isProduction() ? Validate::tag($ref) : Validate::sha($ref);
+        $ref = $site->followsReleases() ? $ref : strtolower($ref);
+        $valid = $site->followsReleases() ? Validate::tag($ref) : Validate::sha($ref);
         if (!$valid) {
-            throw ApiError::validation(['ref' => $site->isProduction() ? 'Enter a valid tag name, for example v1.2.3.' : 'Enter a commit sha (7–40 hexadecimal characters).']);
+            throw ApiError::validation(['ref' => $site->followsReleases() ? 'Enter a valid tag name, for example v1.2.3.' : 'Enter a commit sha (7–40 hexadecimal characters).']);
         }
         return $this->enqueue($site, [
             'action' => 'deploy_ref',
@@ -578,11 +606,17 @@ final class UserApi extends JsonApi
         return $site;
     }
 
+    /** The branch the site form checks on GitHub: testing's branch, staging's if one is set. */
+    private static function branchToCheck(string $environment, string $branch): ?string
+    {
+        return $environment === 'production' || $branch === '' ? null : $branch;
+    }
+
     /**
-     * Checks that $token can read the repository (and, for testing sites, the branch).
+     * Checks that $token can read the repository and, unless $branch is null, the branch.
      * Failures become field errors for the site form.
      */
-    private function verifyAccess(string $repo, bool $production, string $branch, ?string $token): array
+    private function verifyAccess(string $repo, ?string $branch, ?string $token): array
     {
         if ($token === null) {
             throw ApiError::validation(['site_token' => 'Add a GitHub token under Settings, or enter one for this site.'], 'There is no GitHub token to check the repository with.');
@@ -590,11 +624,11 @@ final class UserApi extends JsonApi
         try {
             $gh = new GitHub($this->env->apiBase(), $token);
             $info = $gh->repository($repo);
-            $head = $production ? null : $gh->branchHead($repo, $branch)['target'];
+            $head = $branch !== null ? $gh->branchHead($repo, $branch)['target'] : null;
         } catch (GitHubException $e) {
             $field = match (true) {
                 $e->getCode() === 401 => 'site_token',
-                !$production && str_starts_with($e->getMessage(), 'Branch ') => 'branch',
+                $branch !== null && str_starts_with($e->getMessage(), 'Branch ') => 'branch',
                 default => 'repo',
             };
             throw ApiError::validation([$field => $e->getMessage()], $e->getMessage());

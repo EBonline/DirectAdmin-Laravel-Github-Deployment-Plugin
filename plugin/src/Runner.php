@@ -86,12 +86,18 @@ final class Runner
         $state = State::read($this->ud, $site->id);
         $gh = new GitHub($this->env->apiBase(), (new Credentials($this->ud))->tokenFor($site->id));
         // An ETag is only valid for the exact source it was issued for (repo/branch may change).
-        $key = $site->repo . '|' . ($site->isProduction() ? 'release' : 'branch:' . $site->branch);
+        $key = $site->repo . '|' . match ($site->environment) {
+            'production' => 'release',
+            'staging' => 'prerelease:' . $site->branch,
+            default => 'branch:' . $site->branch,
+        };
         $etag = ($state['etag_key'] ?? null) === $key ? $state['etag'] : null;
         try {
-            $res = $site->isProduction()
-                ? $gh->latestRelease($site->repo, $etag)
-                : $gh->branchHead($site->repo, $site->branch, $etag);
+            $res = match ($site->environment) {
+                'production' => $gh->latestRelease($site->repo, $etag),
+                'staging' => $gh->latestPrerelease($site->repo, $site->branch, $etag),
+                default => $gh->branchHead($site->repo, $site->branch, $etag),
+            };
         } catch (GitHubException $e) {
             State::update($this->ud, $site->id, static function (array $s) use ($e): array {
                 $s['last_poll'] = time();
@@ -130,8 +136,13 @@ final class Runner
                 $remote = $this->poll($site);
                 if ($remote === null) {
                     $state = State::read($this->ud, $site->id);
-                    $reason = $state['poll_error'] ?? ($site->isProduction() ? 'This repository has no published release yet.' : 'Could not find the branch head.');
-                    $deployer->recordFailure($site, 'manual', $site->isProduction() ? 'latest release' : $site->branch, (string) $reason);
+                    $reason = $state['poll_error'] ?? match ($site->environment) {
+                        'production' => 'This repository has no published release yet.',
+                        'staging' => 'This repository has no published pre-release'
+                            . ($site->branch !== '' ? " on branch {$site->branch}" : '') . ' yet.',
+                        default => 'Could not find the branch head.',
+                    };
+                    $deployer->recordFailure($site, 'manual', $site->followsReleases() ? $site->sourceLabel() : $site->branch, (string) $reason);
                     return false;
                 }
                 $this->markHandled($site, $remote['id']);
@@ -139,7 +150,7 @@ final class Runner
 
             case 'deploy_ref':
                 $ref = (string) ($request['ref'] ?? '');
-                if ($site->isProduction()) {
+                if ($site->followsReleases()) {
                     if (!Validate::tag($ref)) {
                         $deployer->recordFailure($site, 'manual', $ref, 'Invalid tag.');
                         return false;

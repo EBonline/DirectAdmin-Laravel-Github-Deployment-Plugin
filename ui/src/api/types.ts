@@ -1,7 +1,8 @@
 // Shapes of the JSON API (plugin/src/UserApi.php, AdminApi.php). Keys mirror the PHP
 // side, which stores and returns snake_case.
 
-export type Environment = 'testing' | 'production'
+/** testing follows a branch, staging follows pre-releases, production follows releases (Site::ENVIRONMENTS). */
+export type Environment = 'testing' | 'staging' | 'production'
 
 export type DeployStatus = 'success' | 'running' | 'queued' | 'failed' | 'failed_after_activation'
 
@@ -33,6 +34,8 @@ export interface Site {
   auto_deploy: boolean
   php: string
   shared_paths: string[]
+  /** Folder in the base path that holds the shared paths; '' keeps them in the base path itself. */
+  shared_dir: string
   keep_releases: number
   script?: string
   created_at: number
@@ -153,6 +156,8 @@ export interface SiteFormData {
   php_versions: Option[]
   max_keep: number
   max_shared: number
+  /** The site has a live release, which links to the current shared directory: it can no longer change. */
+  shared_dir_locked: boolean
   site_token: string | null
   has_default_token: boolean
   home: string
@@ -192,7 +197,7 @@ export interface RepoCheck {
 
 export interface Refs {
   site: Site
-  kind: 'release' | 'commit'
+  kind: 'release' | 'prerelease' | 'commit'
   items: Target[]
   current_target: string | null
 }

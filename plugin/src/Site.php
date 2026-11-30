@@ -6,6 +6,15 @@ namespace GitDeploy;
 
 final class Site
 {
+    /** testing follows a branch, staging follows pre-releases, production follows releases. */
+    public const ENVIRONMENTS = ['testing', 'staging', 'production'];
+
+    /**
+     * Names in the base path that the shared directory, or without one a shared path, may not
+     * take: the release layout and the web roots of a DirectAdmin domain directory.
+     */
+    public const RESERVED_NAMES = ['releases', 'current', 'public_html', 'private_html'];
+
     public string $id = '';
     public string $hostname = '';
     public string $basePath = '';
@@ -17,6 +26,8 @@ final class Site
     public string $php = 'default';
     /** @var list<string> */
     public array $sharedPaths = ['.env', 'storage'];
+    /** Folder in the base path that holds the shared paths; '' keeps them in the base path itself. */
+    public string $sharedDirName = 'shared';
     public int $keepReleases = 5;
     public string $script = '';
     public int $createdAt = 0;
@@ -28,12 +39,15 @@ final class Site
         $s->hostname = (string) ($a['hostname'] ?? '');
         $s->basePath = (string) ($a['base_path'] ?? '');
         $s->webDir = (string) ($a['web_dir'] ?? 'public');
-        $s->environment = ($a['environment'] ?? '') === 'production' ? 'production' : 'testing';
+        $s->environment = self::environment($a['environment'] ?? null);
         $s->repo = (string) ($a['repo'] ?? '');
         $s->branch = (string) ($a['branch'] ?? 'main');
         $s->autoDeploy = (bool) ($a['auto_deploy'] ?? true);
         $s->php = (string) ($a['php'] ?? 'default');
         $s->sharedPaths = array_values(array_filter(array_map('strval', (array) ($a['shared_paths'] ?? [])), static fn (string $p) => Fs::isSafeRelative($p)));
+        // Sites saved before this setting existed have no key and use shared/.
+        $dir = is_string($a['shared_dir'] ?? null) ? $a['shared_dir'] : 'shared';
+        $s->sharedDirName = Validate::sharedDir($dir) ? $dir : 'shared';
         $s->keepReleases = max(1, (int) ($a['keep_releases'] ?? 5));
         $s->script = (string) ($a['script'] ?? '');
         $s->createdAt = (int) ($a['created_at'] ?? 0);
@@ -53,15 +67,33 @@ final class Site
             'auto_deploy' => $this->autoDeploy,
             'php' => $this->php,
             'shared_paths' => $this->sharedPaths,
+            'shared_dir' => $this->sharedDirName,
             'keep_releases' => $this->keepReleases,
             'script' => $this->script,
             'created_at' => $this->createdAt,
         ];
     }
 
+    /** A known environment, or testing. */
+    public static function environment(mixed $value): string
+    {
+        return in_array($value, self::ENVIRONMENTS, true) ? $value : 'testing';
+    }
+
     public function isProduction(): bool
     {
         return $this->environment === 'production';
+    }
+
+    public function isStaging(): bool
+    {
+        return $this->environment === 'staging';
+    }
+
+    /** Deploys tags of GitHub releases (production) or pre-releases (staging) rather than a branch head. */
+    public function followsReleases(): bool
+    {
+        return $this->isProduction() || $this->isStaging();
     }
 
     public function currentPath(): string
@@ -75,14 +107,31 @@ final class Site
         return $this->webDir === '.' ? $this->currentPath() : $this->currentPath() . '/' . $this->webDir;
     }
 
+    /** Where the shared paths live: <base>/<shared dir>, or the base path when there is none. */
     public function sharedDir(): string
     {
-        return $this->basePath . '/shared';
+        return $this->sharedDirName === '' ? $this->basePath : $this->basePath . '/' . $this->sharedDirName;
+    }
+
+    /**
+     * Paths in the base path that belong to this site's layout, which another site's base path
+     * may not be in: releases/, current, and the shared directory or, without one, each shared path.
+     *
+     * @return list<string>
+     */
+    public function reservedPaths(): array
+    {
+        $names = ['releases', 'current', ...($this->sharedDirName !== '' ? [$this->sharedDirName] : $this->sharedPaths)];
+        return array_map(fn (string $n): string => $this->basePath . '/' . $n, $names);
     }
 
     /** What this site follows, for display. */
     public function sourceLabel(): string
     {
-        return $this->isProduction() ? 'latest release' : 'branch ' . $this->branch;
+        return match ($this->environment) {
+            'production' => 'latest release',
+            'staging' => 'latest pre-release' . ($this->branch !== '' ? ' on ' . $this->branch : ''),
+            default => 'branch ' . $this->branch,
+        };
     }
 }

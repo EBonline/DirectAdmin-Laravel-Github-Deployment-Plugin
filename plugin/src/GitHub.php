@@ -10,9 +10,13 @@ namespace GitDeploy;
  *
  * A "target" is what a site can deploy:
  *   ['id', 'type' => commit|release, 'ref', 'sha'|null, 'label', 'message', 'author', 'url', 'date', 'prerelease']
+ * Pre-releases are release targets with 'prerelease' => true.
  */
 final class GitHub
 {
+    /** How many of the newest pre-releases latestPrerelease() checks against a branch. */
+    public const BRANCH_CHECKS = 10;
+
     public function __construct(private string $apiBase, private ?string $token)
     {
     }
@@ -114,6 +118,71 @@ final class GitHub
             return ['status' => 404, 'etag' => null, 'target' => null];
         }
         return ['status' => 200, 'etag' => $r['etag'], 'target' => self::releaseTarget($r['body'])];
+    }
+
+    /**
+     * Newest published pre-release (full releases and drafts are skipped), optionally only one
+     * whose tag is on $branch. Nothing found is status 200 with target null, keeping the ETag
+     * so the next poll is a 304 and does not repeat the branch checks.
+     */
+    public function latestPrerelease(string $repo, string $branch, ?string $etag = null): array
+    {
+        $r = $this->get('/repos/' . $repo . '/releases?per_page=30', $etag);
+        if ($r['status'] === 304) {
+            return ['status' => 304, 'etag' => $etag, 'target' => null];
+        }
+        if ($r['status'] === 404) {
+            throw new GitHubException("Repository {$repo} was not found, or the token has no access to it.");
+        }
+        $found = null;
+        $checked = 0;
+        foreach (self::prereleaseCandidates(is_array($r['body']) ? $r['body'] : []) as $candidate) {
+            if ($branch === '') {
+                $found = $candidate;
+                break;
+            }
+            if ($checked++ >= self::BRANCH_CHECKS) {
+                break;
+            }
+            if ($this->onBranch($repo, $branch, $candidate['ref'])) {
+                $found = $candidate;
+                break;
+            }
+        }
+        return ['status' => 200, 'etag' => $r['etag'], 'target' => $found];
+    }
+
+    /**
+     * Published pre-releases from a /releases listing, in GitHub's order (newest first).
+     *
+     * @return list<array>
+     */
+    public static function prereleaseCandidates(array $releases): array
+    {
+        $out = [];
+        foreach ($releases as $rel) {
+            if (is_array($rel) && empty($rel['draft']) && !empty($rel['prerelease'])
+                && isset($rel['tag_name']) && is_string($rel['tag_name']) && Validate::tag($rel['tag_name'])) {
+                $out[] = self::releaseTarget($rel);
+            }
+        }
+        return $out;
+    }
+
+    /** Whether the commit of $tag is contained in $branch (the branch is at or ahead of it). */
+    public function onBranch(string $repo, string $branch, string $tag): bool
+    {
+        $r = $this->get('/repos/' . $repo . '/compare/' . self::refPath($branch) . '...' . self::refPath($tag) . '?per_page=1');
+        if ($r['status'] === 404) {
+            throw new GitHubException("Branch {$branch} was not found in {$repo}.");
+        }
+        $status = is_array($r['body']) ? ($r['body']['status'] ?? null) : null;
+        return $status === 'behind' || $status === 'identical';
+    }
+
+    private static function refPath(string $ref): string
+    {
+        return str_replace('%2F', '/', rawurlencode($ref));
     }
 
     /** @return list<array> recent published releases (pre-releases included and flagged). */

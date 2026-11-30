@@ -53,6 +53,12 @@ final class Request
         return is_string($v) ? $v : $default;
     }
 
+    /** Whether the field was posted at all, as opposed to posted empty. */
+    public function has(string $key): bool
+    {
+        return array_key_exists($key, $this->post);
+    }
+
     /** Multi-line text (deploy scripts, lists); kept separate so form code reads clearly. */
     public function text(string $key): string
     {

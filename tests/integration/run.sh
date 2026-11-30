@@ -133,7 +133,7 @@ $script = getenv("S"); $h = getenv("H");
 $common = ["auto_deploy" => true, "php" => "default", "web_dir" => "public", "shared_paths" => [".env", "storage"], "script" => $script, "created_at" => time(), "repo" => "acme/app"];
 $sites = ["sites" => [
   "test-example-test" => ["id" => "test-example-test", "hostname" => "test.example.test", "base_path" => "$h/domains/example.test/apps/test", "environment" => "testing", "branch" => "main", "keep_releases" => 3] + $common,
-  "example-test" => ["id" => "example-test", "hostname" => "example.test", "base_path" => "$h/domains/example.test", "environment" => "production", "branch" => "main", "keep_releases" => 5] + $common,
+  "example-test" => ["id" => "example-test", "hostname" => "example.test", "base_path" => "$h/domains/example.test", "environment" => "production", "branch" => "main", "keep_releases" => 5, "shared_dir" => ""] + $common,
 ]];
 file_put_contents(getenv("D") . "/sites.json", json_encode($sites, JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES));
 file_put_contents(getenv("D") . "/credentials.json", json_encode(["default" => "test_token_0123456789abcdef", "sites" => []]));
@@ -222,6 +222,11 @@ assert_eq "$(json "$PSTATE" history.0.status)" success "release deployed"
 assert_eq "$(json "$PSTATE" history.0.label)" v1.0.0 "v1.0.0 deployed (pre-release and draft ignored)"
 assert_eq "$(live "$PB")" "<?php echo 'version 2';" "production serves the tagged commit"
 assert_contains "$(lastlog example-test "$PSTATE")" "on [] tag [v1.0.0] env production" "DEPLOY_TAG is set"
+assert_eq "$(readlink "$PB/current/.env")" "../../.env" "without a shared directory, .env is linked to the base path"
+assert_eq "$(cat "$PB/.env")" "APP_NAME=Example" ".env in the base path was created from .env.example"
+assert_eq "$(readlink "$PB/current/storage")" "../../storage" "storage is linked to the base path"
+[ -f "$PB/storage/logs/.gitignore" ] && pass "storage in the base path was seeded from the repository" || fail "storage seed in the base path"
+[ ! -e "$PB/shared" ] && pass "no shared/ directory is created" || fail "shared/ exists without a shared directory"
 assert_eq "$(cat "$PB/public_html/index.html")" "DirectAdmin default page" "public_html is still untouched"
 assert_eq "$(releases "$TB")" 3 "testing site in apps/test is unaffected"
 
@@ -252,6 +257,56 @@ echo '{"action":"deploy"}' > "$DATA/queue/example-test.json"
 runner >/dev/null
 assert_eq "$(json "$PSTATE" history.0.label)" v1.1.0 "Deploy now deploys the latest release"
 assert_eq "$(live "$PB")" "<?php echo 'version 6';" "production serves v1.1.0"
+
+section "Staging: deploys the newest pre-release, optionally only one on its branch"
+SB=$HOME_DIR/domains/example.test/apps/staging
+SSTATE=$DATA/state/staging-example-test.json
+"$PHP" -r '
+$d = json_decode(file_get_contents($argv[1]), true);
+$d["sites"]["staging-example-test"] = array_replace($d["sites"]["example-test"], ["id" => "staging-example-test", "hostname" => "staging.example.test", "base_path" => $argv[2], "environment" => "staging", "branch" => "dev", "auto_deploy" => true, "keep_releases" => 3]);
+file_put_contents($argv[1], json_encode($d, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));' "$DATA/sites.json" "$SB"
+# dev branches off v1.0.0, so v2.0.0-rc1 (tagged on main's head earlier) is not on dev.
+git -C "$WORK" checkout --quiet -b dev "$SHA2"
+echo "<?php echo 'version dev';" > "$WORK/public/index.php"
+git -C "$WORK" commit --quiet -am "Dev work"
+git -C "$WORK" tag v1.2.0-rc1
+git -C "$WORK" push --quiet origin dev v1.2.0-rc1 2>/dev/null
+git -C "$WORK" checkout --quiet main
+cat > "$T/fake/releases.json" <<JSON
+[{"tag_name":"v1.0.0"},
+ {"tag_name":"v1.1.0","name":"Minor"},
+ {"tag_name":"v1.2.0-rc1","prerelease":true},
+ {"tag_name":"v2.0.0-rc1","prerelease":true}]
+JSON
+runner --site=staging-example-test >/dev/null
+assert_eq "$(json "$SSTATE" history.0.status)" success "pre-release deployed"
+assert_eq "$(json "$SSTATE" history.0.label)" v1.2.0-rc1 "the newest pre-release on dev (a newer one on main and full releases are ignored)"
+assert_eq "$(live "$SB")" "<?php echo 'version dev';" "staging serves the pre-release's commit"
+assert_contains "$(lastlog staging-example-test "$SSTATE")" "on [] tag [v1.2.0-rc1] env staging" "DEPLOY_TAG and DEPLOY_ENVIRONMENT=staging are set"
+assert_contains "$(cat "$T/fake/requests.log")" "/compare/dev...v2.0.0-rc1" "the branch is checked with the compare API"
+: > "$T/fake/requests.log"
+runner --site=staging-example-test >/dev/null
+assert_eq "$(json "$SSTATE" history | "$PHP" -r 'echo count(json_decode(stream_get_contents(STDIN), true));')" 1 "no change: nothing is deployed"
+assert_contains "$(cat "$T/fake/requests.log")" "304 /repos/acme/app/releases" "conditional request answered with 304"
+assert_not_contains "$(cat "$T/fake/requests.log")" "/compare/" "no branch checks when nothing changed"
+OUT=$(api refs "site=staging-example-test")
+assert_eq "$(jget "$OUT" kind)" prerelease "the refs page knows it lists pre-releases"
+assert_eq "$(jget "$OUT" items | "$PHP" -r 'echo implode(",", array_column(json_decode(stream_get_contents(STDIN), true), "id"));')" "v2.0.0-rc1,v1.2.0-rc1" "it lists only pre-releases"
+json "$DATA/sites.json" sites.staging-example-test.branch --set '"nope"'
+runner --site=staging-example-test >/dev/null
+assert_contains "$(json "$SSTATE" poll_error)" "Branch nope was not found" "a missing branch is reported"
+json "$DATA/sites.json" sites.staging-example-test.branch --set '""'
+runner --site=staging-example-test >/dev/null
+assert_eq "$(json "$SSTATE" history.0.label)" v2.0.0-rc1 "without a branch, the newest pre-release from any branch is deployed"
+assert_eq "$(live "$SB")" "<?php echo 'version 6';" "staging serves v2.0.0-rc1"
+echo '{"action":"deploy_ref","ref":"v1.0.0"}' > "$DATA/queue/staging-example-test.json"
+runner --site=staging-example-test >/dev/null
+assert_eq "$(json "$SSTATE" history.0.label)" v1.0.0 "any tag can be deployed by hand"
+assert_eq "$(live "$PB")" "<?php echo 'version 6';" "production still serves v1.1.0"
+"$PHP" -r '
+$d = json_decode(file_get_contents($argv[1]), true);
+unset($d["sites"]["staging-example-test"]);
+file_put_contents($argv[1], json_encode($d, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));' "$DATA/sites.json"
 
 section "Concurrent runs never deploy the same site twice"
 touch "$WORK/SLOW_BUILD"
@@ -375,6 +430,8 @@ assert_contains "$(jget "$OUT" node.path)" "$HOME_DIR/.local/bin:$HOME_DIR/bin:$
 assert_eq "$(jget "$OUT" node.node.path)" "$HOME_DIR/.nvm/versions/node/v22.11.0/bin/node" "the site form finds nvm's Node.js"
 assert_eq "$(jget "$OUT" outdated_script)" false "a custom script is not mistaken for the previous default"
 assert_eq "$(jget "$OUT" node.min_major)" 22 "the site form knows the minimum Node.js version"
+assert_eq "$(jget "$OUT" shared_dir_locked)" true "a deployed site's shared directory is locked"
+assert_eq "$(jget "$OUT" site.shared_dir)" shared "sites saved without the setting use shared/"
 LOGID=$(json "$TSTATE" history.0.id)
 OUT=$(api log "site=test-example-test&id=$LOGID")
 assert_contains "$OUT" '"chunk":"[' "log returns the tail of the log"
@@ -418,6 +475,12 @@ OUT=$(api check_repo "" '{"repo":"acme/app","environment":"testing","branch":"ma
 assert_contains "$OUT" "acme/app is accessible. Branch main found" "the live repository check reports access"
 OUT=$(api check_repo "" '{"repo":"acme/app","environment":"testing","branch":"nope"}')
 assert_contains "$OUT" '"branch":"Branch nope was not found' "the live repository check reports a missing branch"
+OUT=$(api check_repo "" '{"repo":"acme/app","environment":"staging","branch":"dev"}')
+assert_contains "$OUT" "acme/app is accessible. Latest pre-release on dev: v1.2.0-rc1." "the live check of a staging site names the newest pre-release on its branch"
+OUT=$(api check_repo "" '{"repo":"acme/app","environment":"staging","branch":""}')
+assert_contains "$OUT" "acme/app is accessible. Latest pre-release: v2.0.0-rc1." "without a branch, it names the newest pre-release"
+OUT=$(api check_repo "" '{"repo":"acme/app","environment":"staging","branch":"nope"}')
+assert_contains "$OUT" '"branch":"Branch nope was not found' "and reports a missing branch"
 OUT=$(api deploy "" '{"site":"other-test"}')
 assert_contains "$OUT" "Deployment queued" "Deploy now queues a request"
 assert_eq "$(json "$DATA/queue/other-test.json" action)" deploy "queue file written"
@@ -441,6 +504,7 @@ assert_eq "$(jget "$(api site "site=test-example-test")" docroot.ok)" true "the 
 OUT=$(api save_env "" "$(printf '{"site":"test-example-test","content":%s}' "$("$PHP" -r 'echo json_encode("APP_KEY=base64:abc+/=\r\nDB=x & ü");')")")
 assert_eq "$(cat "$TB/shared/.env")" $'APP_KEY=base64:abc+/=\nDB=x & ü' ".env editor writes shared/.env byte-for-byte (line endings normalised)"
 assert_eq "$(jget "$(api env "site=test-example-test")" content)" $'APP_KEY=base64:abc+/=\nDB=x & ü' ".env is read back unchanged"
+assert_eq "$(jget "$(api env "site=example-test")" path)" "$PB/.env" "without a shared directory, the .env editor edits the base path's .env"
 BIG=$("$PHP" -r 'echo json_encode(["site" => "test-example-test", "content" => str_repeat("x", 70000)]);')
 assert_contains "$(api save_env "" "$BIG")" "too large" "oversized .env files are refused"
 LOGS=$TB/shared/storage/logs

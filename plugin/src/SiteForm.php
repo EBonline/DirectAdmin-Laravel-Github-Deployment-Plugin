@@ -32,7 +32,7 @@ final class SiteForm
             $errors['hostname'] = 'This is not one of your domains or a subdomain of one.';
         }
 
-        $site->environment = $req->input('environment') === 'production' ? 'production' : 'testing';
+        $site->environment = Site::environment($req->input('environment'));
 
         $repoInput = trim($req->input('repo'));
         $repo = Validate::repo($repoInput);
@@ -41,9 +41,10 @@ final class SiteForm
             $errors['repo'] = 'Use the form owner/repository (or paste the GitHub URL).';
         }
 
+        // Staging: the branch only narrows which pre-releases are deployed; empty means any branch.
         $branch = trim($req->input('branch'));
-        $site->branch = $branch !== '' ? $branch : 'main';
-        if (!$site->isProduction() && !Validate::branch($site->branch)) {
+        $site->branch = $branch !== '' || $site->isStaging() ? $branch : 'main';
+        if (!$site->isProduction() && $site->branch !== '' && !Validate::branch($site->branch)) {
             $errors['branch'] = 'Enter a valid branch name.';
         }
 
@@ -79,6 +80,24 @@ final class SiteForm
             $errors['shared_paths'] = 'At most ' . self::MAX_SHARED . ' shared paths.';
         }
 
+        // Not posted (older API clients): keep the current setting.
+        if ($req->has('shared_dir')) {
+            $dir = trim($req->input('shared_dir'), " \t/");
+            $site->sharedDirName = $dir;
+            if (!Validate::sharedDir($dir)) {
+                $errors['shared_dir'] = 'Use a single folder name such as shared, or leave it empty for the base path. '
+                    . 'Not allowed: ' . implode(', ', Site::RESERVED_NAMES) . '.';
+            }
+        }
+        if ($site->sharedDirName === '' && !isset($errors['shared_paths'])) {
+            foreach ($site->sharedPaths as $p) {
+                if (in_array(explode('/', $p)[0], Site::RESERVED_NAMES, true)) {
+                    $errors['shared_paths'] = "{$p} cannot be a shared path without a shared directory: it would be <base>/{$p}.";
+                    break;
+                }
+            }
+        }
+
         $max = $this->settings->int('max_keep_releases');
         $keep = $req->input('keep_releases');
         $site->keepReleases = is_numeric($keep) ? (int) $keep : $this->settings->int('keep_releases');
@@ -86,7 +105,16 @@ final class SiteForm
             $errors['keep_releases'] = "Choose a number between 1 and {$max}.";
         }
 
-        $site->basePath = $this->basePath($req->input('base_path'), $host, $domains, $existing?->id, $errors);
+        $site->basePath = $this->basePath($req->input('base_path'), $host, $domains, $site, $existing?->id, $errors);
+
+        // The live release links to the shared paths where they are now; moving them is up to the user.
+        if (
+            $existing !== null && !isset($errors['shared_dir'])
+            && $site->sharedDirName !== $existing->sharedDirName
+            && (new Releases($site->basePath))->currentId() !== null
+        ) {
+            $errors['shared_dir'] = "This site is deployed with its shared paths in {$existing->sharedDir()}, so the shared directory can no longer be changed.";
+        }
 
         $script = ScriptBuilder::normalize($req->text('script'));
         $site->script = trim($script) === '' ? ScriptBuilder::defaultScript($this->env) : $script;
@@ -98,7 +126,7 @@ final class SiteForm
         return [$site, $errors];
     }
 
-    private function basePath(string $input, string $host, array $domains, ?string $selfId, array &$errors): string
+    private function basePath(string $input, string $host, array $domains, Site $site, ?string $selfId, array &$errors): string
     {
         $home = rtrim($this->ud->home, '/');
         $input = trim($input);
@@ -128,14 +156,16 @@ final class SiteForm
         } elseif (preg_match('~/(public_html|private_html)(/|$)~', substr($path, strlen($home))) === 1) {
             $errors['base_path'] = 'The base path must not be inside public_html or private_html: shared files such as .env would become public.';
         } else {
+            $self = clone $site;
+            $self->basePath = $path;
             foreach ($this->sites->all() as $other) {
                 if ($other->id === $selfId || $other->basePath === '') {
                     continue;
                 }
                 // Nesting is fine (testing app in ~/domains/x/apps/test next to production in
                 // ~/domains/x), but a base may not be shared or live inside another site's
-                // releases/, shared/ or current.
-                if ($path === $other->basePath || self::insideReserved($path, $other->basePath) || self::insideReserved($other->basePath, $path)) {
+                // releases/, shared directory (or shared paths) or current.
+                if ($path === $other->basePath || self::insideReserved($path, $other) || self::insideReserved($other->basePath, $self)) {
                     $errors['base_path'] = "This path conflicts with the site {$other->hostname} ({$other->basePath}).";
                     break;
                 }
@@ -144,10 +174,10 @@ final class SiteForm
         return $path;
     }
 
-    private static function insideReserved(string $path, string $base): bool
+    private static function insideReserved(string $path, Site $site): bool
     {
-        foreach (['releases', 'shared', 'current'] as $dir) {
-            if (Fs::isWithin($path, $base . '/' . $dir)) {
+        foreach ($site->reservedPaths() as $reserved) {
+            if (Fs::isWithin($path, $reserved)) {
                 return true;
             }
         }
