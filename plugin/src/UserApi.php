@@ -125,6 +125,8 @@ final class UserApi extends JsonApi
             'php_versions' => $this->phpVersions(),
             'max_keep' => $this->settings->int('max_keep_releases'),
             'max_shared' => SiteForm::MAX_SHARED,
+            // A live release links to the shared paths where they are, so the folder stays (see SiteForm).
+            'shared_dir_locked' => $existing !== null && (new Releases($existing->basePath))->currentId() !== null,
             'site_token' => $siteToken !== null ? Credentials::mask($siteToken) : null,
             'has_default_token' => $this->creds->defaultToken() !== null,
             'home' => $this->ud->home,

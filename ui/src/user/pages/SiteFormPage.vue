@@ -16,7 +16,7 @@ import { useResource, useTask } from '../../composables/resource'
 import { toasts } from '../../composables/toasts'
 import { useSaveShortcut, useUnsavedGuard } from '../../composables/unsaved'
 import { api } from '../../services'
-import { defaultBase, domainOwner, isBranch, isHostname, isToken, normalizeRepo } from '../../utils/validate'
+import { defaultBase, domainOwner, isBranch, isHostname, isSharedDirName, isToken, normalizeRepo, RESERVED_NAMES } from '../../utils/validate'
 
 const route = useRoute()
 const router = useRouter()
@@ -40,6 +40,7 @@ const form = reactive({
   web_dir: 'public',
   base_path: '',
   shared_paths: '',
+  shared_dir: 'shared',
   keep_releases: 5,
   script: '',
   site_token: '',
@@ -64,6 +65,7 @@ watch(meta, (m) => {
     web_dir: s.web_dir,
     base_path: m.is_new ? '' : s.base_path,
     shared_paths: s.shared_paths.join('\n'),
+    shared_dir: s.shared_dir ?? 'shared',
     keep_releases: s.keep_releases,
     script: s.script ?? m.default_script,
     site_token: '',
@@ -92,6 +94,19 @@ const docrootPreview = computed(() => {
   return web === '' || web === '.' ? `${base}/current` : `${base}/current/${web}`
 })
 const normalizedRepo = computed(() => normalizeRepo(form.repo))
+
+/** The shared directory as saved ('' = the base path itself). */
+const sharedDir = computed(() => form.shared_dir.trim().replace(/^\/+|\/+$/g, ''))
+/** Where the shared paths will live, or null while the base path is unknown. */
+const sharedPreview = computed(() => {
+  const base = basePreview.value
+  if (!base || !isSharedDirName(sharedDir.value)) {
+    return null
+  }
+  return sharedDir.value === '' ? base : `${base}/${sharedDir.value}`
+})
+/** A deployed site keeps its shared directory: the live release links to it. A new base path starts fresh. */
+const sharedDirLocked = computed(() => !!meta.value?.shared_dir_locked && form.base_path.trim() === meta.value.site.base_path)
 
 // ------------------------------------- "what happens when you create the site"
 
@@ -195,6 +210,11 @@ function check(field: string): void {
       msg = !Number.isInteger(n) || n < 1 || n > max ? `Choose a number between 1 and ${max}.` : null
       break
     }
+    case 'shared_dir':
+      msg = isSharedDirName(sharedDir.value)
+        ? null
+        : `Use a single folder name such as shared, or leave it empty for the base path. Not allowed: ${RESERVED_NAMES.join(', ')}.`
+      break
     case 'site_token':
       msg = form.site_token.trim() !== '' && !isToken(form.site_token.trim()) ? 'This does not look like a GitHub token.' : null
       break
@@ -209,7 +229,7 @@ function check(field: string): void {
   }
 }
 
-const CHECKED = ['hostname', 'repo', 'branch', 'keep_releases', 'site_token', 'script']
+const CHECKED = ['hostname', 'repo', 'branch', 'shared_dir', 'keep_releases', 'site_token', 'script']
 
 function validateAll(): boolean {
   CHECKED.forEach(check)
@@ -510,14 +530,42 @@ const back = computed(() => (siteId ? { to: { name: 'site', query: { site: siteI
           spellcheck="false"
         />
         <template #hint>
-          Holds <code>releases/</code>, <code>shared/</code> and the <code>current</code> symlink. Leave empty for the default.
+          Holds <code>releases/</code>, the <code>current</code> symlink and
+          <template v-if="sharedDir">the shared directory <code>{{ sharedDir }}/</code></template><template v-else>the shared paths</template>.
+          Leave empty for the default.
           <template v-if="docrootPreview"><br />The document root will be <code>{{ docrootPreview }}</code>.</template>
+        </template>
+      </FormField>
+      <FormField id="gd-shareddir" label="Shared directory" :error="errors.shared_dir">
+        <input
+          id="gd-shareddir"
+          v-model="form.shared_dir"
+          type="text"
+          placeholder="none: the base path itself"
+          autocomplete="off"
+          spellcheck="false"
+          :disabled="sharedDirLocked"
+          @blur="check('shared_dir')"
+        />
+        <template #hint>
+          <template v-if="sharedDirLocked">
+            This site has been deployed and its releases link to the shared paths in <code>{{ sharedPreview }}</code>, so this can no
+            longer be changed.
+          </template>
+          <template v-else>
+            A folder in the base path for the shared paths, such as <code>shared</code>. Leave empty to keep them directly in the base
+            path.
+            <template v-if="sharedPreview"><br />The shared paths will be in <code>{{ sharedPreview }}</code>.</template>
+          </template>
         </template>
       </FormField>
       <div class="gd-grid">
         <FormField id="gd-shared" label="Shared paths" :error="errors.shared_paths">
           <textarea id="gd-shared" v-model="form.shared_paths" rows="3" class="gd-code" spellcheck="false"></textarea>
-          <template #hint>One per line. Kept in <code>shared/</code> and linked into every release, so they survive deployments.</template>
+          <template #hint>
+            One per line. Kept <template v-if="sharedDir">in <code>{{ sharedDir }}/</code></template><template v-else>in the base path</template>
+            and linked into every release, so they survive deployments.
+          </template>
         </FormField>
         <FormField
           id="gd-keep"
@@ -591,7 +639,7 @@ const back = computed(() => (siteId ? { to: { name: 'site', query: { site: siteI
             </tr>
             <tr><td><code>$DEPLOY_RELEASE_DIRECTORY</code></td><td>The new release</td></tr>
             <tr><td><code>$DEPLOY_SITE_PATH</code></td><td>The <code>current</code> symlink</td></tr>
-            <tr><td><code>$DEPLOY_SITE_ROOT</code>, <code>$DEPLOY_SHARED_DIRECTORY</code></td><td>Base path and its <code>shared/</code> directory</td></tr>
+            <tr><td><code>$DEPLOY_SITE_ROOT</code>, <code>$DEPLOY_SHARED_DIRECTORY</code></td><td>Base path and the shared directory (the base path itself when there is none)</td></tr>
             <tr><td><code>$DEPLOY_PHP</code>, <code>$DEPLOY_COMPOSER</code></td><td>The selected PHP binary and Composer</td></tr>
             <tr><td><code>$DEPLOY_COMMIT</code>, <code>$DEPLOY_BRANCH</code>, <code>$DEPLOY_TAG</code></td><td>What is being deployed</td></tr>
             <tr><td><code>$DEPLOY_COMMIT_MESSAGE</code>, <code>$DEPLOY_AUTHOR</code></td><td>Commit details</td></tr>

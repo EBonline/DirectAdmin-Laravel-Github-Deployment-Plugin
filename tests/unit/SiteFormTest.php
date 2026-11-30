@@ -137,6 +137,82 @@ final class SiteFormTest extends TestCase
         self::assertSame([], $errors);
     }
 
+    public function testSharedDirectory(): void
+    {
+        $base = $this->ud->home . '/domains/example.com';
+
+        // Not posted: the default (or the existing site's value) is kept.
+        [$site, $errors] = $this->submit([]);
+        self::assertSame([], $errors);
+        self::assertSame('shared', $site->sharedDirName);
+        self::assertSame($base . '/shared', $site->sharedDir());
+
+        [$site, $errors] = $this->submit(['shared_dir' => '']);
+        self::assertSame([], $errors);
+        self::assertSame('', $site->sharedDirName);
+        self::assertSame($base, $site->sharedDir());
+        self::assertSame('', $this->submit([], $site)[0]->sharedDirName);
+
+        [$site, $errors] = $this->submit(['shared_dir' => ' /data/ ']);
+        self::assertSame([], $errors);
+        self::assertSame($base . '/data', $site->sharedDir());
+
+        foreach (['releases', 'current', 'public_html', 'a/b', '..', 'x y'] as $bad) {
+            self::assertArrayHasKey('shared_dir', $this->submit(['shared_dir' => $bad])[1], $bad);
+        }
+
+        // Without a shared directory, shared paths sit in the base path and may not take its reserved names.
+        self::assertArrayHasKey('shared_paths', $this->submit(['shared_dir' => '', 'shared_paths' => ".env\ncurrent/x"])[1]);
+        self::assertArrayHasKey('shared_paths', $this->submit(['shared_dir' => '', 'shared_paths' => 'public_html'])[1]);
+        self::assertSame([], $this->submit(['shared_dir' => 'data', 'shared_paths' => 'current/x'])[1]);
+    }
+
+    public function testSharedDirectoryRoundTrip(): void
+    {
+        self::assertSame('shared', Site::fromArray([])->sharedDirName);
+        self::assertSame('', Site::fromArray(['shared_dir' => ''])->sharedDirName);
+        self::assertSame('shared', Site::fromArray(['shared_dir' => '../x'])->sharedDirName);
+        $site = Site::fromArray(['shared_dir' => 'data']);
+        self::assertSame('data', Site::fromArray($site->toArray())->sharedDirName);
+    }
+
+    public function testSharedDirectoryLockedOnceDeployed(): void
+    {
+        [$site] = $this->submit([]);
+        $site->id = 'example-com';
+        $this->sites->save($site);
+
+        // Not deployed yet: it can still change.
+        self::assertSame([], $this->submit(['shared_dir' => ''], $site)[1]);
+
+        mkdir($site->basePath . '/releases/2611241430', 0755, true);
+        symlink('releases/2611241430', $site->basePath . '/current');
+        self::assertArrayHasKey('shared_dir', $this->submit(['shared_dir' => ''], $site)[1]);
+        self::assertArrayHasKey('shared_dir', $this->submit(['shared_dir' => 'data'], $site)[1]);
+        self::assertSame([], $this->submit(['shared_dir' => 'shared'], $site)[1]);
+        self::assertSame([], $this->submit([], $site)[1]);
+        // A new base path starts a fresh layout.
+        self::assertSame([], $this->submit(['shared_dir' => '', 'base_path' => '~/domains/example.com/app2'], $site)[1]);
+    }
+
+    public function testOverlapFollowsSharedDirectory(): void
+    {
+        [$site] = $this->submit(['shared_dir' => '']);
+        $site->id = 'example-com';
+        $this->sites->save($site);
+        // Without a shared directory, the other site's shared paths are reserved and shared/ is not.
+        self::assertArrayHasKey('base_path', $this->submit(['hostname' => 'test.example.com', 'base_path' => '~/domains/example.com/storage/x'])[1]);
+        self::assertSame([], $this->submit(['hostname' => 'test.example.com', 'base_path' => '~/domains/example.com/shared/x'])[1]);
+        self::assertArrayHasKey('base_path', $this->submit(['hostname' => 'test.example.com', 'base_path' => '~/domains/example.com/releases/x'])[1]);
+
+        // The reverse: shared paths (or a shared directory) that would contain another site's base path.
+        [$nested] = $this->submit(['hostname' => 'test.example.com', 'base_path' => '~/domains/example.com/apps/test']);
+        $nested->id = 'test-example-com';
+        $this->sites->save($nested);
+        self::assertArrayHasKey('base_path', $this->submit(['shared_dir' => '', 'shared_paths' => 'apps'], $site)[1]);
+        self::assertArrayHasKey('base_path', $this->submit(['shared_dir' => 'apps'], $site)[1]);
+    }
+
     public function testDomainHelpers(): void
     {
         $domains = ['example.com', 'shop.example.com'];

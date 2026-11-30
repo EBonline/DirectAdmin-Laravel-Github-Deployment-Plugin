@@ -61,44 +61,46 @@ final class Helper
             Fs::remove($dir . '/.git');
         }
         file_put_contents($dir . '/REVISION', $sha . "\n");
-        $this->linkShared($site, $releases, $dir);
+        $this->linkShared($site, $dir);
         $this->say("==> Release ready in {$dir}");
     }
 
-    private function linkShared(Site $site, Releases $releases, string $dir): void
+    private function linkShared(Site $site, string $dir): void
     {
+        // Relative to the base path: "shared/" by default, "" when the shared paths live in the base path.
+        $prefix = $site->sharedDirName !== '' ? $site->sharedDirName . '/' : '';
         foreach ($site->sharedPaths as $p) {
             if (!Fs::isSafeRelative($p)) {
                 continue;
             }
-            $shared = $releases->sharedDir() . '/' . $p;
+            $shared = $site->sharedDir() . '/' . $p;
             $inRelease = $dir . '/' . $p;
             if (!Fs::exists($shared)) {
                 Fs::ensureDir(dirname($shared), 0755);
                 if (Fs::exists($inRelease) && !is_link($inRelease)) {
                     if (!@rename($inRelease, $shared)) {
-                        throw new \RuntimeException("Could not move {$p} to shared/");
+                        throw new \RuntimeException("Could not move {$p} to {$shared}");
                     }
-                    $this->say("    shared/{$p} seeded from the repository");
+                    $this->say("    {$prefix}{$p} seeded from the repository");
                 } elseif (is_file($inRelease . '.example')) {
                     copy($inRelease . '.example', $shared);
                     @chmod($shared, 0640);
-                    $this->say("    shared/{$p} created from {$p}.example — review it in DirectAdmin");
+                    $this->say("    {$prefix}{$p} created from {$p}.example — review it in DirectAdmin");
                 } elseif (str_contains(basename($p), '.')) {
                     touch($shared);
                     @chmod($shared, 0640);
-                    $this->say("    shared/{$p} created (empty)");
+                    $this->say("    {$prefix}{$p} created (empty)");
                 } else {
                     Fs::ensureDir($shared, 0755);
-                    $this->say("    shared/{$p}/ created (empty)");
+                    $this->say("    {$prefix}{$p}/ created (empty)");
                 }
             }
             Fs::remove($inRelease);
             Fs::ensureDir(dirname($inRelease), 0755);
-            // Relative link: releases/<id>/<p> -> ../../shared/<p>
-            $target = str_repeat('../', substr_count($p, '/') + 2) . 'shared/' . $p;
+            // Relative link: releases/<id>/<p> -> ../../shared/<p> (or ../../<p> without a shared directory)
+            $target = str_repeat('../', substr_count($p, '/') + 2) . $prefix . $p;
             if (!@symlink($target, $inRelease)) {
-                throw new \RuntimeException("Could not link {$p} to shared/{$p}");
+                throw new \RuntimeException("Could not link {$p} to {$shared}");
             }
         }
         if ($site->sharedPaths !== []) {

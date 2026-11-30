@@ -38,6 +38,17 @@ export function isHostname(host: string): boolean {
   return host.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/.test(host)
 }
 
+/** Names in the base path that the shared directory may not take (Site::RESERVED_NAMES). */
+export const RESERVED_NAMES = ['releases', 'current', 'public_html', 'private_html']
+
+/** A single folder name for the shared paths, or '' for the base path itself. */
+export function isSharedDirName(name: string): boolean {
+  return (
+    name === '' ||
+    (name.length <= 100 && /^[A-Za-z0-9._-]+$/.test(name) && name !== '.' && name !== '..' && !RESERVED_NAMES.includes(name))
+  )
+}
+
 export function isToken(token: string): boolean {
   return /^[A-Za-z0-9_]{20,255}$/.test(token)
 }

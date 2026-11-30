@@ -133,7 +133,7 @@ $script = getenv("S"); $h = getenv("H");
 $common = ["auto_deploy" => true, "php" => "default", "web_dir" => "public", "shared_paths" => [".env", "storage"], "script" => $script, "created_at" => time(), "repo" => "acme/app"];
 $sites = ["sites" => [
   "test-example-test" => ["id" => "test-example-test", "hostname" => "test.example.test", "base_path" => "$h/domains/example.test/apps/test", "environment" => "testing", "branch" => "main", "keep_releases" => 3] + $common,
-  "example-test" => ["id" => "example-test", "hostname" => "example.test", "base_path" => "$h/domains/example.test", "environment" => "production", "branch" => "main", "keep_releases" => 5] + $common,
+  "example-test" => ["id" => "example-test", "hostname" => "example.test", "base_path" => "$h/domains/example.test", "environment" => "production", "branch" => "main", "keep_releases" => 5, "shared_dir" => ""] + $common,
 ]];
 file_put_contents(getenv("D") . "/sites.json", json_encode($sites, JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES));
 file_put_contents(getenv("D") . "/credentials.json", json_encode(["default" => "test_token_0123456789abcdef", "sites" => []]));
@@ -222,6 +222,11 @@ assert_eq "$(json "$PSTATE" history.0.status)" success "release deployed"
 assert_eq "$(json "$PSTATE" history.0.label)" v1.0.0 "v1.0.0 deployed (pre-release and draft ignored)"
 assert_eq "$(live "$PB")" "<?php echo 'version 2';" "production serves the tagged commit"
 assert_contains "$(lastlog example-test "$PSTATE")" "on [] tag [v1.0.0] env production" "DEPLOY_TAG is set"
+assert_eq "$(readlink "$PB/current/.env")" "../../.env" "without a shared directory, .env is linked to the base path"
+assert_eq "$(cat "$PB/.env")" "APP_NAME=Example" ".env in the base path was created from .env.example"
+assert_eq "$(readlink "$PB/current/storage")" "../../storage" "storage is linked to the base path"
+[ -f "$PB/storage/logs/.gitignore" ] && pass "storage in the base path was seeded from the repository" || fail "storage seed in the base path"
+[ ! -e "$PB/shared" ] && pass "no shared/ directory is created" || fail "shared/ exists without a shared directory"
 assert_eq "$(cat "$PB/public_html/index.html")" "DirectAdmin default page" "public_html is still untouched"
 assert_eq "$(releases "$TB")" 3 "testing site in apps/test is unaffected"
 
@@ -425,6 +430,8 @@ assert_contains "$(jget "$OUT" node.path)" "$HOME_DIR/.local/bin:$HOME_DIR/bin:$
 assert_eq "$(jget "$OUT" node.node.path)" "$HOME_DIR/.nvm/versions/node/v22.11.0/bin/node" "the site form finds nvm's Node.js"
 assert_eq "$(jget "$OUT" outdated_script)" false "a custom script is not mistaken for the previous default"
 assert_eq "$(jget "$OUT" node.min_major)" 22 "the site form knows the minimum Node.js version"
+assert_eq "$(jget "$OUT" shared_dir_locked)" true "a deployed site's shared directory is locked"
+assert_eq "$(jget "$OUT" site.shared_dir)" shared "sites saved without the setting use shared/"
 LOGID=$(json "$TSTATE" history.0.id)
 OUT=$(api log "site=test-example-test&id=$LOGID")
 assert_contains "$OUT" '"chunk":"[' "log returns the tail of the log"
@@ -497,6 +504,7 @@ assert_eq "$(jget "$(api site "site=test-example-test")" docroot.ok)" true "the 
 OUT=$(api save_env "" "$(printf '{"site":"test-example-test","content":%s}' "$("$PHP" -r 'echo json_encode("APP_KEY=base64:abc+/=\r\nDB=x & ü");')")")
 assert_eq "$(cat "$TB/shared/.env")" $'APP_KEY=base64:abc+/=\nDB=x & ü' ".env editor writes shared/.env byte-for-byte (line endings normalised)"
 assert_eq "$(jget "$(api env "site=test-example-test")" content)" $'APP_KEY=base64:abc+/=\nDB=x & ü' ".env is read back unchanged"
+assert_eq "$(jget "$(api env "site=example-test")" path)" "$PB/.env" "without a shared directory, the .env editor edits the base path's .env"
 BIG=$("$PHP" -r 'echo json_encode(["site" => "test-example-test", "content" => str_repeat("x", 70000)]);')
 assert_contains "$(api save_env "" "$BIG")" "too large" "oversized .env files are refused"
 LOGS=$TB/shared/storage/logs

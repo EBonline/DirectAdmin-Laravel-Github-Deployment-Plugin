@@ -30,6 +30,7 @@ final class Deployer
         $releases = new Releases($site->basePath);
         try {
             $releases->ensureLayout();
+            Fs::ensureDir($site->sharedDir(), 0755); // exists for $DEPLOY_SHARED_DIRECTORY
         } catch (\Throwable $e) {
             $this->recordFailure($site, $trigger, (string) ($target['label'] ?? $target['id']), $e->getMessage());
             return ['status' => 'failed', 'activated' => false, 'release' => '', 'error' => $e->getMessage()];

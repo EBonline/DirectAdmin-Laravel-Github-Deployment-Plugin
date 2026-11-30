@@ -34,6 +34,8 @@ export interface Site {
   auto_deploy: boolean
   php: string
   shared_paths: string[]
+  /** Folder in the base path that holds the shared paths; '' keeps them in the base path itself. */
+  shared_dir: string
   keep_releases: number
   script?: string
   created_at: number
@@ -154,6 +156,8 @@ export interface SiteFormData {
   php_versions: Option[]
   max_keep: number
   max_shared: number
+  /** The site has a live release, which links to the current shared directory: it can no longer change. */
+  shared_dir_locked: boolean
   site_token: string | null
   has_default_token: boolean
   home: string

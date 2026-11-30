@@ -5,10 +5,11 @@ declare(strict_types=1);
 namespace GitDeploy;
 
 /**
- * The releases/ + shared/ + current layout of a site:
+ * The releases/ + current layout of a site:
  *   <base>/releases/<ymdHi>/   one directory per deploy, e.g. 2611261413
- *   <base>/shared/             paths linked into every release
  *   <base>/current -> releases/<id>
+ * The shared paths linked into every release live in Site::sharedDir() (<base>/shared/ by
+ * default, or the base path itself).
  *
  * A second deploy in the same minute gets a suffix (2611261413-2). Releases made before
  * the short names (14 digits, YmdHis) are still recognised and count as older.
@@ -26,11 +27,6 @@ final class Releases
         return $this->base . '/releases';
     }
 
-    public function sharedDir(): string
-    {
-        return $this->base . '/shared';
-    }
-
     public function currentLink(): string
     {
         return $this->base . '/current';
@@ -40,7 +36,6 @@ final class Releases
     {
         Fs::ensureDir($this->base, 0755);
         Fs::ensureDir($this->releasesDir(), 0755);
-        Fs::ensureDir($this->sharedDir(), 0755);
         $current = $this->currentLink();
         if (file_exists($current) && !is_link($current)) {
             throw new \RuntimeException("{$current} exists and is not a symlink. Move it away before deploying.");

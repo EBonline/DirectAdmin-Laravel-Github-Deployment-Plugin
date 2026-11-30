@@ -48,6 +48,8 @@ Root never runs user code and never reads files the user controls. It only check
 └── current -> releases/2611241430
 ```
 
+The shared paths live in the site's **shared directory**, `shared/` by default. A site can use another folder name, or none: with an empty shared directory they sit directly in the base path (`<base>/.env`, `<base>/storage/`), and releases link to `../../.env`. The names `releases`, `current`, `public_html` and `private_html` are reserved. The shared directory can be changed until the site has a live release. After that, the release links depend on it, and the plugin never moves files.
+
 **The plugin does not touch `public_html`.** After the first deploy, the domain's document root in DirectAdmin must point to `<base>/current/<web dir>`, for example `~/domains/example.com/current/public`. The site page shows the exact path and has a **Check document root** button. The check places a one-time file in `current/public` and requests it over HTTPS (falling back to HTTP).
 
 #### Changing the document root
@@ -84,7 +86,7 @@ For a subdomain (`app.example.com`), the rule goes in the configuration of the p
    - **Production:** `GET /releases/latest`, which skips drafts and pre-releases.
 3. Fetch into a bare cache at `~/.laravel-github-deploy/repos/<site>.git` and resolve the commit (for staging and production, the tag's commit).
 4. Run the deploy script with bash as the user. It has a clean environment and the admin's timeout. The log first lists the toolchain the script will find on `PATH`, for example `Toolchain: PHP 8.3.14, Composer 2.8.4, Node.js 22.11.0, npm 10.9.0`. A missing tool shows as `Node.js not found`, followed by the `PATH` that was searched. A Node.js older than 22 is marked *too old*.
-   - **`$CREATE_RELEASE()`** clones from the cache into `releases/<id>`, checks out the commit, updates submodules, writes `REVISION`, and links the shared paths. On the first deploy, `shared/` is seeded from the repository: `storage/` is moved there, and `.env` is created from `.env.example`.
+   - **`$CREATE_RELEASE()`** clones from the cache into `releases/<id>`, checks out the commit, updates submodules, writes `REVISION`, and links the shared paths. On the first deploy, the shared directory is seeded from the repository: `storage/` is moved there, and `.env` is created from `.env.example`.
    - **`$ACTIVATE_RELEASE()`** switches `current` atomically (`rename` of a new symlink) and removes old releases beyond the keep count. It never removes the live release or the one it replaced.
    - **`$RESTART_QUEUES()`** runs `php artisan queue:restart` in the live release.
    - **`$REQUIRE_NODE()`** stops the deployment unless Node.js 22 or newer and `npm` are on the script's `PATH`, and logs their versions. It sees `PATH` as the script has set it so far, so a `PATH` change above it counts. When they are missing, the error names the `PATH` that was searched. When Node.js is too old, it names the version and path found. If nvm, Volta or fnm is installed in the home directory, the error also says what to do. For example, it gives `nvm install 22` to run once over SSH when nvm has no new enough version.
@@ -122,7 +124,7 @@ $RESTART_QUEUES()
 | `DEPLOY_RELEASE_DIRECTORY` | the new release |
 | `DEPLOY_SITE_PATH` | the `current` symlink |
 | `DEPLOY_SITE_ROOT` | the base path |
-| `DEPLOY_SHARED_DIRECTORY` | the base path's `shared/` directory |
+| `DEPLOY_SHARED_DIRECTORY` | the site's shared directory (`<base>/shared` by default; the base path itself when the site has none) |
 | `DEPLOY_ID` | the deploy id |
 | `DEPLOY_ENVIRONMENT` | `testing`, `staging` or `production` |
 | `DEPLOY_BRANCH`, `DEPLOY_TAG`, `DEPLOY_COMMIT` | what is being deployed |
@@ -212,11 +214,11 @@ New versions come from GitHub through DirectAdmin's own Plugin Manager. `plugin.
    - A site can use its own token instead of the default.
 2. **Add site:**
    - Fill in the domain or subdomain, choose *Testing* (with a branch), *Staging* (pre-releases, optionally only from one branch) or *Production* (releases), and enter the repository as `owner/repo`.
-   - Choose the PHP version, web directory (`public`), shared paths (`.env`, `storage`) and the number of releases to keep.
+   - Choose the PHP version, web directory (`public`), shared directory (`shared`, or empty for the base path), shared paths (`.env`, `storage`) and the number of releases to keep.
    - Adjust the deploy script if needed.
    - When you save, the plugin checks that the token can read the repository and, for testing sites and staging sites with a branch, that the branch exists.
 3. The first deployment starts within a minute.
-4. **Edit .env:** fill in `shared/.env`, for example `APP_KEY` and the database settings, then press **Deploy now**.
+4. **Edit .env:** fill in the shared `.env` (`shared/.env` by default), for example `APP_KEY` and the database settings, then press **Deploy now**.
 5. Change the document root as shown on the site page (see [Changing the document root](#changing-the-document-root)), then press **Check document root**.
 6. From then on:
    - **Testing:** push to the branch. The commit is deployed within about 5 minutes.
