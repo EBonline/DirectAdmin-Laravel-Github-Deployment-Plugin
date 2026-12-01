@@ -27,6 +27,8 @@ export interface Site {
   id: string
   hostname: string
   base_path: string
+  /** Folder in the repository that is deployed as the release; '' = the repository root. */
+  app_dir: string
   web_dir: string
   environment: Environment
   repo: string

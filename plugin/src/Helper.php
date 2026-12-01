@@ -55,14 +55,42 @@ final class Helper
         }
         $this->say("==> Creating release {$deployId} (" . substr($sha, 0, 7) . ')');
         $git = new Git((new Credentials($this->ud))->tokenFor($site->id));
-        $git->cloneRelease($this->ud->repoDir($site->id), $dir, $sha, $this->env->publicRepoUrl($site->repo));
-        if ($site->webDir === '.') {
+        if ($site->appDir === '') {
+            $git->cloneRelease($this->ud->repoDir($site->id), $dir, $sha, $this->env->publicRepoUrl($site->repo));
+        } else {
+            $this->checkoutAppDir($site, $git, $releases, $deployId, $sha);
+        }
+        if ($site->appDir === '' && $site->webDir === '.') {
             // The repository root is web-accessible: do not expose .git.
             Fs::remove($dir . '/.git');
         }
         file_put_contents($dir . '/REVISION', $sha . "\n");
         $this->linkShared($site, $dir);
         $this->say("==> Release ready in {$dir}");
+    }
+
+    /**
+     * Check out the whole commit next to the release, then move only the application
+     * directory into place: the release holds its contents, not the rest of the repository.
+     */
+    private function checkoutAppDir(Site $site, Git $git, Releases $releases, string $deployId, string $sha): void
+    {
+        $dir = $releases->path($deployId);
+        $checkout = $releases->checkoutPath($deployId);
+        Fs::remove($checkout);
+        try {
+            $git->cloneRelease($this->ud->repoDir($site->id), $checkout, $sha, $this->env->publicRepoUrl($site->repo));
+            $src = $checkout . '/' . $site->appDir;
+            if (!is_dir($src) || is_link($src)) {
+                throw new \RuntimeException("{$site->appDir}/ does not exist in commit " . substr($sha, 0, 7) . '. Check the application directory in the site settings.');
+            }
+            if (!@rename($src, $dir)) {
+                throw new \RuntimeException("Could not move {$site->appDir}/ to {$dir}");
+            }
+            $this->say("    Deploying only {$site->appDir}/ from the repository");
+        } finally {
+            Fs::remove($checkout);
+        }
     }
 
     private function linkShared(Site $site, string $dir): void

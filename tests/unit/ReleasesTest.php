@@ -29,6 +29,22 @@ final class ReleasesTest extends TestCase
         self::assertSame(['20260101000002', '20260101000004', '20260101000005'], $r->all());
     }
 
+    public function testCheckoutPathIsNotARelease(): void
+    {
+        $r = new Releases($this->tmp . '/site');
+        $r->ensureLayout();
+        $checkout = $r->checkoutPath('2612011200');
+        self::assertSame($this->tmp . '/site/releases/.2612011200.checkout', $checkout);
+        mkdir($checkout);
+        mkdir($r->path('2612011201'));
+        self::assertSame(['2612011201'], $r->all());
+        self::assertSame([], $r->cleanup(1));
+        self::assertDirectoryExists($checkout, 'cleanup() leaves it to the deployment that owns it');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $r->checkoutPath('../x');
+    }
+
     public function testNewIdIsShortAndUniqueWithinOneMinute(): void
     {
         $r = new Releases($this->tmp . '/site');

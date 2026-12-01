@@ -534,6 +534,61 @@ assert_contains "$(ui index)" "not enabled for your account" "admin deny overrid
 assert_contains "$(api overview)" '"code":"disabled"' "and the API"
 rm "$T/plugin-data/access/$ME"
 
+section "Application directory: only a folder of the repository is deployed"
+MONO=$T/mono
+git init --quiet --bare "$T/remotes/acme/mono.git"
+git -C "$T/remotes/acme/mono.git" symbolic-ref HEAD refs/heads/main
+git init --quiet -b main "$MONO"
+git -C "$MONO" config user.email dev@example.test
+git -C "$MONO" config user.name "Dev Eloper"
+git -C "$MONO" remote add origin "$T/remotes/acme/mono.git"
+mkdir -p "$MONO/website/public" "$MONO/website/storage/logs" "$MONO/docs"
+touch "$MONO/website/storage/logs/.gitignore"
+echo "APP_NAME=Mono" > "$MONO/website/.env.example"
+cp "$WORK/artisan" "$MONO/website/artisan"
+echo "# Monorepo" > "$MONO/README.md"
+echo "notes" > "$MONO/docs/notes.md"
+mono_commit() { # message, version
+    echo "<?php echo 'mono $2';" > "$MONO/website/public/index.php"
+    git -C "$MONO" add -A
+    git -C "$MONO" commit --quiet -m "$1"
+    git -C "$MONO" push --quiet origin main 2>/dev/null
+    git -C "$MONO" rev-parse HEAD
+}
+MSHA1=$(mono_commit "Monorepo" 1)
+mkdir -p "$HOME_DIR/domains/mono.test"
+MB=$HOME_DIR/domains/mono.test
+MSTATE=$DATA/state/mono-test.json
+MSCRIPT=$'$CREATE_RELEASE()\ncd $DEPLOY_RELEASE_DIRECTORY\ntest -f artisan\ntest -f public/index.php\n$ACTIVATE_RELEASE()\n$RESTART_QUEUES()\n'
+OUT=$(api save_site "" "$(S="$MSCRIPT" "$PHP" -r 'echo json_encode(["site" => "", "hostname" => "mono.test", "environment" => "testing", "repo" => "acme/mono", "branch" => "main", "auto_deploy" => true, "php" => "default", "app_dir" => "/website/", "web_dir" => "public", "shared_paths" => ".env\nstorage", "shared_dir" => "shared", "keep_releases" => 3, "base_path" => "", "script" => getenv("S")]);')")
+assert_contains "$OUT" "Site created" "a site with an application directory is created through the API"
+assert_eq "$(json "$DATA/sites.json" sites.mono-test.app_dir)" website "the application directory is saved without slashes"
+runner --site=mono-test >/dev/null
+assert_eq "$(json "$MSTATE" history.0.status)" success "deployment succeeded"
+assert_eq "$(live "$MB")" "<?php echo 'mono 1';" "current serves website/public"
+[ -f "$MB/current/artisan" ] && pass "artisan is at the release root" || fail "artisan is not at the release root"
+[ ! -e "$MB/current/website" ] && [ ! -e "$MB/current/README.md" ] && [ ! -e "$MB/current/docs" ] \
+    && pass "the rest of the repository is not deployed" || fail "files outside website/ were deployed" "$(ls -A "$MB/current")"
+[ ! -e "$MB/current/.git" ] && pass "the release has no .git" || fail "the release has a .git"
+assert_eq "$(readlink "$MB/current/.env")" "../../shared/.env" ".env is linked to shared/"
+assert_eq "$(cat "$MB/shared/.env")" "APP_NAME=Mono" "shared/.env was created from website/.env.example"
+assert_eq "$(readlink "$MB/current/storage")" "../../shared/storage" "storage is linked to shared/"
+assert_eq "$(cat "$MB/current/REVISION")" "$MSHA1" "REVISION contains the commit"
+LOG=$(lastlog mono-test "$MSTATE")
+assert_contains "$LOG" "Deploying only website/ from the repository" "the log says which folder was deployed"
+assert_contains "$LOG" "artisan queue:restart in $MB/releases/$(json "$MSTATE" history.0.release)" "\$RESTART_QUEUES() finds artisan in the release"
+assert_eq "$(ls -A "$MB/releases" | grep -c checkout || true)" 0 "the temporary checkout is removed"
+assert_eq "$(jget "$(api env "site=mono-test")" exists)" true "the .env editor finds shared/.env"
+assert_eq "$(jget "$(api app_log "site=mono-test")" exists)" true "the log viewer finds storage/logs"
+json "$DATA/sites.json" sites.mono-test.app_dir --set '"missing"'
+mono_commit "Second" 2 >/dev/null
+runner --site=mono-test >/dev/null
+assert_eq "$(json "$MSTATE" history.0.status)" failed "a missing application directory fails the deployment"
+assert_contains "$(json "$MSTATE" history.0.error)" "missing/ does not exist in commit" "the error names the folder"
+assert_eq "$(live "$MB")" "<?php echo 'mono 1';" "the previous release stays live"
+assert_eq "$(releases "$MB")" 1 "the failed release was removed"
+assert_eq "$(ls -A "$MB/releases" | grep -c checkout || true)" 0 "and so was its checkout"
+
 section "Base path with a real 'current' directory"
 mkdir -p "$HOME_DIR/domains/other.test/current"
 runner --site=other-test >/dev/null

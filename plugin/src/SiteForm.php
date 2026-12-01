@@ -57,10 +57,21 @@ final class SiteForm
             $site->php = $php;
         }
 
+        // Not posted (older API clients): keep the current setting.
+        if ($req->has('app_dir')) {
+            $app = trim($req->input('app_dir'), " \t/");
+            $site->appDir = $app === '.' ? '' : $app;
+            if ($site->appDir !== '' && (!Fs::isSafeRelative($site->appDir) || $site->appDir === '.git' || str_starts_with($site->appDir, '.git/'))) {
+                $errors['app_dir'] = 'Use a folder inside the repository, such as website, or leave it empty for the repository root.';
+            }
+        }
+
         $web = trim($req->input('web_dir'), " \t/");
         $site->webDir = $web === '' ? '.' : $web;
         if ($site->webDir !== '.' && !Fs::isSafeRelative($site->webDir)) {
-            $errors['web_dir'] = 'Use a relative path inside the repository, such as public.';
+            $errors['web_dir'] = $site->appDir !== ''
+                ? "Use a relative path inside {$site->appDir}/, such as public."
+                : 'Use a relative path inside the repository, such as public.';
         }
 
         $shared = [];
