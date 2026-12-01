@@ -76,6 +76,38 @@ final class SiteFormTest extends TestCase
         self::assertArrayHasKey('keep_releases', $this->submit(['keep_releases' => '0'])[1]);
     }
 
+    public function testApplicationDirectory(): void
+    {
+        [$site, $errors] = $this->submit([]);
+        self::assertSame([], $errors);
+        self::assertSame('', $site->appDir, 'not posted: the repository root');
+
+        [$site, $errors] = $this->submit(['app_dir' => ' /website/ ']);
+        self::assertSame([], $errors);
+        self::assertSame('website', $site->appDir);
+        self::assertSame($this->ud->home . '/domains/example.com/current/public', $site->docrootPath(), 'the web directory is relative to the release');
+        self::assertSame('website', Site::fromArray($site->toArray())->appDir, 'saved and loaded');
+
+        self::assertSame('apps/web', $this->submit(['app_dir' => 'apps/web'])[0]->appDir);
+        self::assertSame('', $this->submit(['app_dir' => '.'])[0]->appDir);
+        self::assertSame('', $this->submit(['app_dir' => ''])[0]->appDir);
+
+        foreach (['../website', 'web/../..', '.git', '.git/hooks', 'a b'] as $bad) {
+            self::assertArrayHasKey('app_dir', $this->submit(['app_dir' => $bad])[1], $bad);
+        }
+
+        // Older API clients do not post the field: the saved setting stays.
+        $existing = Site::fromArray(['app_dir' => 'website']);
+        self::assertSame('website', $this->submit([], $existing)[0]->appDir);
+        self::assertSame('', $this->submit(['app_dir' => ''], $existing)[0]->appDir);
+    }
+
+    public function testSitesSavedBeforeTheApplicationDirectoryDeployTheRepositoryRoot(): void
+    {
+        self::assertSame('', Site::fromArray(['web_dir' => 'public'])->appDir);
+        self::assertSame('', Site::fromArray(['app_dir' => '../etc'])->appDir, 'an unsafe stored value is ignored');
+    }
+
     public function testEnvironmentsAndBranch(): void
     {
         // Testing: an empty branch means main.

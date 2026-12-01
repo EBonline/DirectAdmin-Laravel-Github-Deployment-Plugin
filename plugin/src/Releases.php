@@ -96,6 +96,16 @@ final class Releases
         return $this->releasesDir() . '/' . $id;
     }
 
+    /**
+     * Temporary full checkout for a site with an application directory: the commit is checked
+     * out here and only that directory is moved to path($id). The leading dot keeps it out
+     * of all() and cleanup().
+     */
+    public function checkoutPath(string $id): string
+    {
+        return $this->releasesDir() . '/.' . basename($this->path($id)) . '.checkout';
+    }
+
     /** Switch current to $id; returns the previously active release. */
     public function activate(string $id): ?string
     {

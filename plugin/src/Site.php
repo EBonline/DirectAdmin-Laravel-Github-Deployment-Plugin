@@ -18,6 +18,9 @@ final class Site
     public string $id = '';
     public string $hostname = '';
     public string $basePath = '';
+    /** Folder in the repository that holds the app; only it becomes the release. '' = the repository root. */
+    public string $appDir = '';
+    /** Served directory, relative to the release (the application directory when one is set). */
     public string $webDir = 'public';
     public string $environment = 'testing';
     public string $repo = '';
@@ -38,6 +41,8 @@ final class Site
         $s->id = (string) ($a['id'] ?? '');
         $s->hostname = (string) ($a['hostname'] ?? '');
         $s->basePath = (string) ($a['base_path'] ?? '');
+        $app = (string) ($a['app_dir'] ?? '');
+        $s->appDir = Fs::isSafeRelative($app) ? $app : '';
         $s->webDir = (string) ($a['web_dir'] ?? 'public');
         $s->environment = self::environment($a['environment'] ?? null);
         $s->repo = (string) ($a['repo'] ?? '');
@@ -60,6 +65,7 @@ final class Site
             'id' => $this->id,
             'hostname' => $this->hostname,
             'base_path' => $this->basePath,
+            'app_dir' => $this->appDir,
             'web_dir' => $this->webDir,
             'environment' => $this->environment,
             'repo' => $this->repo,

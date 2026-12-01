@@ -146,6 +146,12 @@ final class Deployer
                 $error = substr($error, 0, -1) . ': ' . $reason;
             }
         }
+        try {
+            // Left behind when $CREATE_RELEASE() was killed (timeout) during an application directory checkout.
+            Fs::remove($releases->checkoutPath($deployId));
+        } catch (\Throwable $e) {
+            $log->line('WARNING: could not remove checkout: ' . $e->getMessage());
+        }
         if (!$activated) {
             try {
                 if (Fs::exists($releases->path($deployId))) {

@@ -37,6 +37,7 @@ const form = reactive({
   branch: 'main',
   auto_deploy: true,
   php: 'default',
+  app_dir: '',
   web_dir: 'public',
   base_path: '',
   shared_paths: '',
@@ -62,6 +63,7 @@ watch(meta, (m) => {
     branch: s.branch,
     auto_deploy: s.auto_deploy,
     php: s.php,
+    app_dir: s.app_dir ?? '',
     web_dir: s.web_dir,
     base_path: m.is_new ? '' : s.base_path,
     shared_paths: s.shared_paths.join('\n'),
@@ -94,6 +96,11 @@ const docrootPreview = computed(() => {
   return web === '' || web === '.' ? `${base}/current` : `${base}/current/${web}`
 })
 const normalizedRepo = computed(() => normalizeRepo(form.repo))
+/** The application directory as saved ('' = the repository root). */
+const appDir = computed(() => {
+  const d = form.app_dir.trim().replace(/^\/+|\/+$/g, '')
+  return d === '.' ? '' : d
+})
 
 /** The shared directory as saved ('' = the base path itself). */
 const sharedDir = computed(() => form.shared_dir.trim().replace(/^\/+|\/+$/g, ''))
@@ -517,9 +524,20 @@ const back = computed(() => (siteId ? { to: { name: 'site', query: { site: siteI
         </FormField>
         <FormField id="gd-webdir" label="Web directory" :error="errors.web_dir">
           <input id="gd-webdir" v-model="form.web_dir" type="text" placeholder="public" autocomplete="off" spellcheck="false" />
-          <template #hint>The directory inside the repository that is served, e.g. <code>public</code>. Use <code>.</code> for the repository root.</template>
+          <template #hint>
+            The directory that is served, e.g. <code>public</code>, inside
+            <template v-if="appDir">the application directory</template><template v-else>the repository</template>. Use <code>.</code> for
+            <template v-if="appDir">the application directory itself</template><template v-else>the repository root</template>.
+          </template>
         </FormField>
       </div>
+      <FormField id="gd-appdir" label="Application directory" optional :error="errors.app_dir">
+        <input id="gd-appdir" v-model="form.app_dir" type="text" placeholder="website" autocomplete="off" spellcheck="false" />
+        <template #hint>
+          The folder in the repository that holds the Laravel application, when it is not the repository root. Only its contents are
+          deployed: the web directory, shared paths and deploy script are relative to it. Leave empty to deploy the whole repository.
+        </template>
+      </FormField>
       <FormField id="gd-base" label="Base path" optional :error="errors.base_path">
         <input
           id="gd-base"
@@ -586,8 +604,8 @@ const back = computed(() => (siteId ? { to: { name: 'site', query: { site: siteI
         </button>
       </div>
       <p class="gd-hint" style="margin-top: 0">
-        Runs with bash as your user. <code>$CREATE_RELEASE()</code> checks out the commit into a new release directory and links the
-        shared paths; <code>$ACTIVATE_RELEASE()</code> makes it live. If a command fails before activation, the release is thrown
+        Runs with bash as your user. <code>$CREATE_RELEASE()</code> checks out the commit into a new release directory
+        <template v-if="appDir">(only the contents of <code>{{ appDir }}/</code>)</template> and links the shared paths; <code>$ACTIVATE_RELEASE()</code> makes it live. If a command fails before activation, the release is thrown
         away and the site keeps running the previous one.
       </p>
       <Alert v-if="meta.outdated_script && form.script !== meta.default_script" tone="info">
