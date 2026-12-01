@@ -65,6 +65,11 @@ final class Helper
             Fs::remove($dir . '/.git');
         }
         file_put_contents($dir . '/REVISION', $sha . "\n");
+        // Releases and pre-releases only: a branch or commit deploy has no tag.
+        $tag = (string) getenv('GIT_DEPLOY_TAG');
+        if ($tag !== '') {
+            file_put_contents($dir . '/VERSION', $tag . "\n");
+        }
         $this->linkShared($site, $dir);
         $this->say("==> Release ready in {$dir}");
     }

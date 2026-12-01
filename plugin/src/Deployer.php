@@ -322,6 +322,7 @@ final class Deployer
             'GIT_DEPLOY_SITE' => $site->id,
             'GIT_DEPLOY_ID' => $deployId,
             'GIT_DEPLOY_SHA' => $sha,
+            'GIT_DEPLOY_TAG' => $isRelease ? (string) $target['ref'] : '',
         ];
         // Forge-compatible aliases so existing Forge deploy scripts work unchanged.
         $vars += [
