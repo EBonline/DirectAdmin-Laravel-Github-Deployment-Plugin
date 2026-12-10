@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory, type Router } from 'vue-router'
 import AppLogPage from './pages/AppLogPage.vue'
+import ArtisanPage from './pages/ArtisanPage.vue'
 import DeployRefPage from './pages/DeployRefPage.vue'
 import EnvPage from './pages/EnvPage.vue'
 import LogPage from './pages/LogPage.vue'
@@ -21,6 +22,7 @@ export function createUserRouter(base: string): Router {
       { path: '/env.html', name: 'env', component: EnvPage },
       { path: '/log.html', name: 'log', component: LogPage },
       { path: '/applog.html', name: 'app-log', component: AppLogPage },
+      { path: '/artisan.html', name: 'artisan', component: ArtisanPage },
       { path: '/ref.html', name: 'ref', component: DeployRefPage },
       { path: '/settings.html', name: 'settings', component: SettingsPage },
       { path: '/:pathMatch(.*)*', name: 'not-found', component: NotFoundPage },

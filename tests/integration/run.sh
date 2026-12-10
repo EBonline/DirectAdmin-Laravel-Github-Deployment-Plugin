@@ -48,7 +48,12 @@ mkdir -p "$WORK/public" "$WORK/storage/app/public" "$WORK/storage/logs"
 touch "$WORK/storage/app/public/.gitignore" "$WORK/storage/logs/.gitignore"
 echo "APP_NAME=Example" > "$WORK/.env.example"
 cat > "$WORK/artisan" <<'PHPEOF'
-<?php echo "artisan " . implode(' ', array_slice($argv, 1)) . " in " . getcwd() . "\n";
+<?php
+$a = array_slice($argv, 1);
+if (($a[0] ?? '') === 'args') { echo json_encode($a), "\n"; exit; }
+if (($a[0] ?? '') === 'fail') { echo "failing\n"; exit(3); }
+if (($a[0] ?? '') === 'slow') { echo "slow start\n"; sleep(30); }
+echo "artisan " . implode(' ', $a) . " in " . getcwd() . "\n";
 PHPEOF
 
 commit() { # message, version
@@ -530,6 +535,59 @@ OUT=$(api app_log "site=test-example-test")
 assert_eq "$(jget "$OUT" exists),$(jget "$OUT" files),$(jget "$OUT" file)" "false,[],null" "a missing storage/logs is reported, not an error"
 mv "$LOGS.away" "$LOGS"
 assert_eq "$(cat "$LOGS/laravel.log" | wc -l | tr -d ' ')" 3 "reading Laravel logs leaves them untouched"
+
+section "Artisan commands"
+cmd_wait() { # site id: wait until the command has finished, print its command_log response
+    local out
+    for _ in $(seq 1 100); do
+        out=$(api command_log "site=$1&id=$2")
+        [ "$(jget "$out" running)" = false ] && break
+        sleep 0.1
+    done
+    printf '%s' "$out"
+}
+OUT=$(api run_command "" '{"site":"test-example-test","command":"php artisan about"}')
+CID=$(jget "$OUT" command.id)
+assert_eq "$(jget "$OUT" command.status)" running "a command starts at once"
+OUT=$(cmd_wait test-example-test "$CID")
+assert_contains "$(jget "$OUT" chunk)" "artisan about --no-interaction --no-ansi in $TB/releases/$(json "$TSTATE" history.0.release)" "it runs php artisan in the live release, without interaction"
+assert_eq "$(jget "$OUT" entry.status),$(jget "$OUT" entry.exit_code)" "success,0" "its success is recorded"
+OUT=$(api commands "site=test-example-test")
+assert_eq "$(jget "$OUT" history.0.command),$(jget "$OUT" running),$(jget "$OUT" available)" "php artisan about,null,true" "the command page lists it"
+OUT=$(cmd_wait test-example-test "$(jget "$(api run_command "" '{"site":"test-example-test","command":"args \"a b\" $HOME;id"}')" command.id)")
+assert_contains "$(jget "$OUT" chunk)" '["args","--no-interaction","--no-ansi","a b","$HOME;id"]' "arguments are passed as typed, without a shell"
+OUT=$(cmd_wait test-example-test "$(jget "$(api run_command "" '{"site":"test-example-test","command":"fail"}')" command.id)")
+assert_eq "$(jget "$OUT" entry.status),$(jget "$OUT" entry.exit_code)" "failed,3" "a failing command is recorded with its exit code"
+assert_contains "$(api run_command "" '{"site":"test-example-test","command":"tinker"}')" 'cannot run here' "interactive commands are refused"
+assert_contains "$(api run_command "" '{"site":"test-example-test","command":"about\nid"}')" 'single line' "one line only"
+OUT=$(api run_command "" '{"site":"example-test","command":"migrate:fresh"}')
+assert_contains "$OUT" '"confirm":"Type example.test to confirm."' "destructive commands on production need the hostname"
+OUT=$(api run_command "" '{"site":"example-test","command":"migrate:fresh","confirm":"example.test"}')
+OUT=$(cmd_wait example-test "$(jget "$OUT" command.id)")
+assert_eq "$(jget "$OUT" entry.status),$(jget "$OUT" entry.command)" "success,php artisan migrate:fresh --force" "and run once it is typed"
+assert_contains "$(jget "$OUT" chunk)" "artisan migrate:fresh --no-interaction --no-ansi --force in" "with --force, so Laravel does not cancel it in production"
+OUT=$(api run_command "" '{"site":"test-example-test","command":"slow"}')
+CID=$(jget "$OUT" command.id)
+assert_contains "$(api run_command "" '{"site":"test-example-test","command":"about"}')" '"code":"busy"' "one command per site at a time"
+assert_contains "$(api delete_site "" '{"site":"test-example-test","confirm":"test.example.test"}')" 'An Artisan command is running' "a site cannot be removed while a command runs"
+DEPLOYS=$(json "$TSTATE" history.0.id)
+echo '{"action":"deploy","requested_at":1}' > "$DATA/queue/test-example-test.json"
+runner --site=test-example-test >/dev/null
+assert_eq "$(json "$TSTATE" history.0.id),$([ -f "$DATA/queue/test-example-test.json" ] && echo queued)" "$DEPLOYS,queued" "a queued deployment waits while a command runs"
+assert_eq "$(jget "$(api site "site=test-example-test")" command.id)" "$CID" "and the site says which command it waits for"
+for _ in $(seq 1 50); do [ "$(json "$TSTATE" command_running.pgid)" != null ] && break; sleep 0.1; done
+assert_contains "$(api stop_command "" "{\"site\":\"test-example-test\",\"id\":\"$CID\"}")" 'Stopping' "a running command can be stopped"
+OUT=$(cmd_wait test-example-test "$CID")
+assert_eq "$(jget "$OUT" entry.status)" stopped "and is recorded as stopped"
+assert_not_contains "$(jget "$OUT" chunk)" "artisan slow --no-interaction" "the command was killed before it finished"
+runner --site=test-example-test >/dev/null
+assert_eq "$([ -f "$DATA/queue/test-example-test.json" ] && echo queued),$(json "$TSTATE" history.0.status)" ",success" "the queued deployment runs once the command has ended"
+OUT=$(api run_command "" '{"site":"test-example-test","command":"about"}')
+assert_eq "$(jget "$(cmd_wait test-example-test "$(jget "$OUT" command.id)")" entry.status)" success "commands run in the new release"
+"$PHP" -r '$f = $argv[1]; $s = json_decode(file_get_contents($f), true); array_unshift($s["commands"], ["id" => "cmd-20000101000000", "command" => "php artisan x", "status" => "running", "started_at" => time() - 60]); $s["command_running"] = ["id" => "cmd-20000101000000", "started_at" => time() - 60, "pgid" => null, "stop_requested" => false]; file_put_contents($f, json_encode($s));' "$TSTATE"
+OUT=$(api commands "site=test-example-test")
+assert_eq "$(jget "$OUT" running),$(jget "$OUT" history.0.status)" "null,failed" "a command whose process is gone is marked interrupted"
+
 OUT=$(api delete_site "" '{"site":"other-test","confirm":"wrong"}')
 assert_contains "$OUT" '"confirm":"Type other.test to confirm."' "removing a site requires typing its name"
 mkdir -p "$T/plugin-data/access" && echo deny > "$T/plugin-data/access/$ME"

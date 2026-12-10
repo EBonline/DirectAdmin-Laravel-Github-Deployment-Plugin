@@ -37,6 +37,7 @@ function status(over: Partial<SiteStatus>): SiteStatus {
     remote: null,
     queued: null,
     running: null,
+    command: null,
     update_available: false,
     docroot: null,
     last_poll: null,

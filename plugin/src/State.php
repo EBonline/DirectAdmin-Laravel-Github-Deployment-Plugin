@@ -19,6 +19,8 @@ final class State
         'running' => null,       // {id, started_at} while a deploy runs
         'history' => [],         // newest first
         'docroot' => null,       // {ok, message, checked_at}
+        'commands' => [],        // Artisan commands, newest first (see Artisan)
+        'command_running' => null, // {id, started_at, pgid, stop_requested} while one runs
     ];
 
     public static function read(UserData $ud, string $site): array

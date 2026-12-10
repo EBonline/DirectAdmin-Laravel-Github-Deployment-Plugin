@@ -15,6 +15,7 @@ export const PATHS = {
   clock: 'M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20ZM12 7v5l3 2',
   lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4',
   terminal: 'M4 17l6-6-6-6M12 19h8',
+  console: 'M3 4h18v16H3zM7 9l3 3-3 3M13 15h4',
   arrowLeft: 'M19 12H5M12 19l-7-7 7-7',
   arrowDown: 'M12 5v14M19 12l-7 7-7-7',
   chevron: 'M9 18l6-6-6-6',

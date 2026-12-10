@@ -94,6 +94,12 @@ final class UserData
         return $this->dir . '/locks/' . self::id($site) . '.lock';
     }
 
+    /** Held by bin/command.php while an Artisan command of the site runs. */
+    public function commandLockFile(string $site): string
+    {
+        return $this->dir . '/locks/' . self::id($site) . '.cmd.lock';
+    }
+
     public function tmpDir(): string
     {
         return $this->dir . '/tmp';
