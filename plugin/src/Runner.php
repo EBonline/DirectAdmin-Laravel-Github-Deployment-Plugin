@@ -59,6 +59,11 @@ final class Runner
     /** @return bool whether a release was activated */
     private function processSite(Site $site, bool $forcePoll): bool
     {
+        // An Artisan command runs in the live release: no deployment or rollback until it ends.
+        // A queued action stays queued and the GitHub check waits for a later run.
+        if ((new Artisan($this->env, $this->ud, $this->settings))->blocksDeploys($site)) {
+            return false;
+        }
         $request = $this->takeQueued($site);
         if ($request !== null) {
             return $this->handleRequest($site, $request);

@@ -12,6 +12,7 @@ final class Proc
      * @param list<string> $cmd
      * @param array<string,string>|null $env full environment (null = inherit)
      * @param callable(string):void|null $onLine called for every output line
+     * @param callable(int):void|null $onStart called with the process id once it runs
      * @return array{0:int,1:string} exit code and (capped) output
      */
     public static function run(
@@ -20,11 +21,15 @@ final class Proc
         ?array $env = null,
         ?callable $onLine = null,
         int $maxOutput = 1048576,
+        ?callable $onStart = null,
     ): array {
         $spec = [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['redirect', 1]];
         $proc = @proc_open($cmd, $spec, $pipes, $cwd, $env);
         if (!is_resource($proc)) {
             throw new \RuntimeException('Could not start ' . $cmd[0]);
+        }
+        if ($onStart !== null) {
+            $onStart((int) proc_get_status($proc)['pid']);
         }
         $output = '';
         while (($line = fgets($pipes[1])) !== false) {

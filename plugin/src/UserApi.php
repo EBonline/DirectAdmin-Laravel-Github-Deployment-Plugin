@@ -41,6 +41,8 @@ final class UserApi extends JsonApi
             'env' => fn (): array => $this->envFile(),
             'log' => fn (): array => $this->log(),
             'app_log' => fn (): array => $this->appLog(),
+            'commands' => fn (): array => $this->commands(),
+            'command_log' => fn (): array => $this->commandLog(),
             'settings' => fn (): array => $this->settingsData(),
         ];
     }
@@ -58,6 +60,8 @@ final class UserApi extends JsonApi
             'cancel_queue' => fn (array $p): array => $this->cancelQueue($p),
             'check_docroot' => fn (array $p): array => $this->checkDocroot($p),
             'save_env' => fn (array $p): array => $this->saveEnv($p),
+            'run_command' => fn (array $p): array => $this->runCommand($p),
+            'stop_command' => fn (array $p): array => $this->stopCommand($p),
             'save_token' => fn (array $p): array => $this->saveToken($p),
             'remove_token' => fn (array $p): array => $this->removeToken(),
         ];
@@ -198,6 +202,7 @@ final class UserApi extends JsonApi
             'exists' => is_file($file),
             'valid_utf8' => preg_match('//u', $content) === 1,
             'shared' => in_array('.env', $site->sharedPaths, true),
+            'live' => Artisan::releaseDir($site) !== null,
             'max_bytes' => self::ENV_MAX,
         ];
     }
@@ -269,6 +274,49 @@ final class UserApi extends JsonApi
             'files' => $files,
             'file' => $chosen['name'] ?? null,
         ] + $tail;
+    }
+
+    /** The Artisan page: whether commands can run, the one running and the recent ones. */
+    private function commands(): array
+    {
+        $site = $this->site($this->req->query('site'));
+        $this->artisan()->reconcile($site);
+        $state = State::read($this->ud, $site->id);
+        $dir = Artisan::releaseDir($site);
+        return [
+            'site' => ['id' => $site->id, 'hostname' => $site->hostname, 'environment' => $site->environment],
+            'available' => $dir !== null,
+            'cwd' => $dir ?? $site->currentPath(),
+            'deploying' => $state['running'] !== null,
+            'running' => $state['command_running']['id'] ?? null,
+            'history' => array_map(static function (array $c): array {
+                unset($c['args']);
+                return $c;
+            }, $state['commands']),
+            'timeout' => $this->settings->int('deploy_timeout'),
+            'shortcuts' => Artisan::SHORTCUTS,
+            'destructive' => Artisan::DESTRUCTIVE,
+            'blocked' => Artisan::BLOCKED,
+        ];
+    }
+
+    /** The output of an Artisan command; `offset` works as for deployment logs. */
+    private function commandLog(): array
+    {
+        $site = $this->site($this->req->query('site'));
+        $id = $this->req->query('id');
+        $this->artisan()->reconcile($site);
+        $state = State::read($this->ud, $site->id);
+        $entry = Artisan::entry($state, $id);
+        if ($entry === null) {
+            throw ApiError::notFound('This command is no longer in the history.');
+        }
+        unset($entry['args']);
+        return [
+            'site' => ['id' => $site->id, 'hostname' => $site->hostname, 'environment' => $site->environment],
+            'entry' => $entry,
+            'running' => ($state['command_running']['id'] ?? null) === $id,
+        ] + $this->tailChunk($this->ud->logFile($site->id, $id), $this->req->query('offset'));
     }
 
     /** @return list<array{name:string,size:int,modified_at:int,readable:bool}> newest first, at most 100 */
@@ -462,12 +510,17 @@ final class UserApi extends JsonApi
         if (strtolower(self::str($p, 'confirm')) !== $site->hostname) {
             throw ApiError::validation(['confirm' => "Type {$site->hostname} to confirm."]);
         }
-        if (State::read($this->ud, $site->id)['running'] !== null) {
+        $this->artisan()->reconcile($site);
+        $state = State::read($this->ud, $site->id);
+        if ($state['running'] !== null) {
             throw ApiError::busy('A deployment is running. Try again when it has finished.');
+        }
+        if ($state['command_running'] !== null) {
+            throw ApiError::busy('An Artisan command is running. Stop it or wait for it, then try again.');
         }
         $this->sites->delete($site->id);
         $this->creds->setSite($site->id, null);
-        foreach ([$this->ud->stateFile($site->id), $this->ud->stateFile($site->id) . '.lock', $this->ud->queueFile($site->id), $this->ud->lockFile($site->id)] as $f) {
+        foreach ([$this->ud->stateFile($site->id), $this->ud->stateFile($site->id) . '.lock', $this->ud->queueFile($site->id), $this->ud->lockFile($site->id), $this->ud->commandLockFile($site->id)] as $f) {
             @unlink($f);
         }
         Fs::remove($this->ud->logDir($site->id));
@@ -567,8 +620,27 @@ final class UserApi extends JsonApi
         Fs::writeAtomic($site->sharedDir() . '/.env', $content, 0640);
         return [
             'bytes' => strlen($content),
-            'message' => 'Saved. Deploy again (or clear the config cache) for the changes to take effect.',
+            'message' => 'Saved. Refresh the config cache (php artisan optimize) or deploy again for the changes to take effect.',
         ];
+    }
+
+    private function runCommand(array $p): array
+    {
+        $site = $this->site(self::str($p, 'site'));
+        $entry = $this->artisan()->start($site, self::str($p, 'command'), self::str($p, 'confirm'));
+        unset($entry['args']);
+        return ['command' => $entry, 'message' => "Started {$entry['command']}."];
+    }
+
+    private function stopCommand(array $p): array
+    {
+        $site = $this->site(self::str($p, 'site'));
+        return ['message' => $this->artisan()->stop($site, self::str($p, 'id'))];
+    }
+
+    private function artisan(): Artisan
+    {
+        return new Artisan($this->env, $this->ud, $this->settings);
     }
 
     private function saveToken(array $p): array
@@ -657,6 +729,11 @@ final class UserApi extends JsonApi
             'remote' => $remote,
             'queued' => $queued !== [] ? $queued : null,
             'running' => $state['running'],
+            // An Artisan command that holds back queued actions (see Runner::processSite()).
+            'command' => $state['command_running'] !== null ? [
+                'id' => (string) $state['command_running']['id'],
+                'command' => (string) (Artisan::entry($state, (string) $state['command_running']['id'])['command'] ?? 'php artisan'),
+            ] : null,
             'update_available' => $remote !== null && ($current['target_id'] ?? null) !== $remote['id'],
             'docroot' => $state['docroot'],
             'last_poll' => $state['last_poll'] ?: null,

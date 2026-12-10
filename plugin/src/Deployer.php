@@ -280,27 +280,38 @@ final class Deployer
         return $sha;
     }
 
+    /**
+     * The clean environment commands run in as the user: deploy scripts and Artisan commands.
+     * The site's PHP comes first on PATH, then the Node.js the deploy scripts use.
+     *
+     * @return array<string,string>
+     */
+    public static function baseEnv(Env $env, UserData $ud, Settings $settings, Site $site): array
+    {
+        $php = Php::binary($env, $site->php);
+        $nodeShims = Toolchain::shims($ud->nodeBinDir(), Toolchain::configured($settings->all()));
+        return [
+            'HOME' => $ud->home,
+            'USER' => $ud->user,
+            'LOGNAME' => $ud->user,
+            'PATH' => Toolchain::deployPath($php, $ud->home, $nodeShims),
+            'LANG' => 'C.UTF-8',
+            'SHELL' => '/bin/bash',
+            'TERM' => 'dumb',
+            'COMPOSER_NO_INTERACTION' => '1',
+        ];
+    }
+
     /** @return array<string,string> */
     private function scriptEnv(Site $site, array $target, string $deployId, string $sha, array $info, string $trigger): array
     {
         $php = Php::binary($this->env, $site->php);
         $composer = Php::composer($this->env);
-        $home = $this->ud->home;
-        $nodeShims = Toolchain::shims($this->ud->nodeBinDir(), Toolchain::configured($this->settings->all()));
         $isRelease = $target['type'] === 'release';
         $message = (string) ($target['type'] === 'commit' && ($target['message'] ?? '') !== '' ? $target['message'] : $info['message']);
         $author = (string) (($target['author'] ?? '') !== '' ? $target['author'] : $info['author']);
 
-        $vars = [
-            'HOME' => $home,
-            'USER' => $this->ud->user,
-            'LOGNAME' => $this->ud->user,
-            'PATH' => Toolchain::deployPath($php, $home, $nodeShims),
-            'LANG' => 'C.UTF-8',
-            'SHELL' => '/bin/bash',
-            'TERM' => 'dumb',
-            'COMPOSER_NO_INTERACTION' => '1',
-
+        $vars = self::baseEnv($this->env, $this->ud, $this->settings, $site) + [
             'DEPLOY_SITE_ROOT' => $site->basePath,
             'DEPLOY_SITE_PATH' => $site->currentPath(),
             'DEPLOY_RELEASE_DIRECTORY' => $site->basePath . '/releases/' . $deployId,
@@ -322,6 +333,7 @@ final class Deployer
             'GIT_DEPLOY_SITE' => $site->id,
             'GIT_DEPLOY_ID' => $deployId,
             'GIT_DEPLOY_SHA' => $sha,
+            'GIT_DEPLOY_TAG' => $isRelease ? (string) $target['ref'] : '',
         ];
         // Forge-compatible aliases so existing Forge deploy scripts work unchanged.
         $vars += [

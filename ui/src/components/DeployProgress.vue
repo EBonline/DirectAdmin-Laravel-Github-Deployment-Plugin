@@ -87,12 +87,16 @@ async function cancel(): Promise<void> {
       <span class="gd-timer" title="Time spent waiting">{{ clock(queuedFor) }}</span>
     </div>
     <ol class="gd-phases">
-      <li class="is-active">Waiting for the scheduler</li>
+      <li class="is-active">{{ status.command ? 'Waiting for the Artisan command' : 'Waiting for the scheduler' }}</li>
       <li>{{ isRollback ? 'Switching' : 'Building the new release' }}</li>
       <li>Live</li>
     </ol>
-    <p>The scheduler checks for work every minute, so this usually starts within a minute. You can leave this page; it keeps going.</p>
-    <Alert v-if="queuedFor > SLOW_QUEUE" tone="warn">
+    <p v-if="status.command">
+      <code>{{ status.command.command }}</code> is running in the live release, so this starts within a minute after it has finished.
+      <RouterLink :to="{ name: 'artisan', query: { site: site.id, id: status.command.id } }">See the command →</RouterLink>
+    </p>
+    <p v-else>The scheduler checks for work every minute, so this usually starts within a minute. You can leave this page; it keeps going.</p>
+    <Alert v-if="queuedFor > SLOW_QUEUE && !status.command" tone="warn">
       This has been waiting for {{ duration(queuedFor) }}, which is longer than usual. The plugin's scheduler may not be running.
       If it stays queued, contact your hosting administrator.
     </Alert>

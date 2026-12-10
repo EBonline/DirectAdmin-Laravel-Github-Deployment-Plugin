@@ -107,6 +107,8 @@ export interface SiteStatus {
   remote: Target | null
   queued: QueuedAction | null
   running: { id: string; started_at: number } | null
+  /** The Artisan command running now; queued actions wait for it. */
+  command: { id: string; command: string } | null
   update_available: boolean
   docroot: DocrootResult | null
   last_poll: number | null
@@ -211,6 +213,8 @@ export interface EnvFile {
   exists: boolean
   valid_utf8: boolean
   shared: boolean
+  /** The site has a live release with an artisan file, so the config cache can be refreshed. */
+  live: boolean
   max_bytes: number
 }
 
@@ -251,6 +255,47 @@ export interface AppLogChunk extends TailChunk {
   files: AppLogFile[]
   /** The file this chunk is from; null when there is no readable log file. */
   file: string | null
+}
+
+export type CommandStatus = 'running' | 'success' | 'failed' | 'timed_out' | 'stopped'
+
+/** An Artisan command run from the interface. */
+export interface CommandEntry {
+  id: string
+  /** As run, e.g. "php artisan migrate --force". */
+  command: string
+  destructive: boolean
+  status: CommandStatus
+  exit_code: number | null
+  error: string | null
+  /** The release it ran in. */
+  release: string | null
+  started_at: number
+  finished_at: number | null
+}
+
+export interface CommandsInfo {
+  site: Pick<Site, 'id' | 'hostname' | 'environment'>
+  /** The live release has an artisan file. */
+  available: boolean
+  /** Where commands run: the live release. */
+  cwd: string
+  deploying: boolean
+  /** Id of the running command. */
+  running: string | null
+  /** Newest first. */
+  history: CommandEntry[]
+  /** Minutes before a command is stopped. */
+  timeout: number
+  shortcuts: string[]
+  destructive: string[]
+  blocked: string[]
+}
+
+export interface CommandLogChunk extends TailChunk {
+  site: Pick<Site, 'id' | 'hostname' | 'environment'>
+  entry: CommandEntry
+  running: boolean
 }
 
 export interface UserSettings {
