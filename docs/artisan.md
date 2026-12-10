@@ -11,6 +11,8 @@ The site page has an **Artisan** button. Type a command after `php artisan`, or 
 - Commands that wait for input or never end are refused: `tinker`, `db`, `serve`, `pail`, `horizon`, `queue:work`, `queue:listen`, `schedule:work`, `octane:start` and `reverb:start`. Use SSH for those, or a process manager for workers.
 - `migrate:fresh`, `migrate:reset`, `migrate:refresh`, `migrate:rollback`, `db:wipe`, `db:seed`, `key:generate`, `queue:clear` and `queue:flush` delete or change data (a new `APP_KEY` makes encrypted data and sessions unreadable). They ask for confirmation first, and on production sites you must type the hostname. Once confirmed they run with `--force` (except `queue:flush`, which has no such option), so Laravel does not ask again. Abbreviations such as `m:f` count as the full command.
 
+After saving the `.env` on the **Edit .env** page, **Refresh config cache** runs `php artisan optimize` this way, so the live release picks up the new values without a deployment (Laravel reads `.env` only when it builds its config cache). Its output is on the Artisan page. Queue workers keep the old values until they restart: run `queue:restart` as well if the site has them.
+
 Technically, the user API (which DirectAdmin runs as the user) records the command and starts `bin/command.php` in its own session with `setsid`, with no file descriptor of the request left open, so the request returns while the command runs on. Root is not involved.
 
 If a command ends as *Failed* with *The command was interrupted*, the process stopped without recording a result, for example because the server restarted or DirectAdmin ended it when the request finished (see the [first checks](../README.md#first-checks)).

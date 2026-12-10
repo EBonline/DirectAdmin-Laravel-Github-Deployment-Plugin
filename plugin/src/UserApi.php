@@ -202,6 +202,7 @@ final class UserApi extends JsonApi
             'exists' => is_file($file),
             'valid_utf8' => preg_match('//u', $content) === 1,
             'shared' => in_array('.env', $site->sharedPaths, true),
+            'live' => Artisan::releaseDir($site) !== null,
             'max_bytes' => self::ENV_MAX,
         ];
     }
@@ -619,7 +620,7 @@ final class UserApi extends JsonApi
         Fs::writeAtomic($site->sharedDir() . '/.env', $content, 0640);
         return [
             'bytes' => strlen($content),
-            'message' => 'Saved. Deploy again (or clear the config cache) for the changes to take effect.',
+            'message' => 'Saved. Refresh the config cache (php artisan optimize) or deploy again for the changes to take effect.',
         ];
     }
 

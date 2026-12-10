@@ -213,6 +213,8 @@ export interface EnvFile {
   exists: boolean
   valid_utf8: boolean
   shared: boolean
+  /** The site has a live release with an artisan file, so the config cache can be refreshed. */
+  live: boolean
   max_bytes: number
 }
 

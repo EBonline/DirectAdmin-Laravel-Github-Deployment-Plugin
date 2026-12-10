@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { ApiError } from '../../api/client'
-import type { EnvFile, Message } from '../../api/types'
+import type { CommandEntry, EnvFile, Message } from '../../api/types'
 import Alert from '../../components/Alert.vue'
 import AsyncButton from '../../components/AsyncButton.vue'
 import CodeEditor from '../../components/CodeEditor.vue'
@@ -57,6 +57,16 @@ useSaveShortcut(() => {
   }
 })
 
+// Laravel reads .env only when it builds the config cache, so rebuild it in the live release
+// (the shared .env is linked into it). Runs like any Artisan command; its output is on that page.
+async function refreshCache(): Promise<void> {
+  const res = await api().post<{ command: CommandEntry; message: string }>('run_command', { site: siteId, command: 'optimize', confirm: '' })
+  toasts.success(res.message, {
+    action: { label: 'See the output', to: { name: 'artisan', query: { site: siteId, id: res.command.id } } },
+  })
+  justSaved.value = false
+}
+
 async function deployNow(): Promise<void> {
   const res = await api().post<Message>('deploy', { site: siteId })
   toasts.success(res.message, { action: { label: 'Follow it on the site page', to: { name: 'site', query: { site: siteId } } } })
@@ -81,8 +91,16 @@ async function deployNow(): Promise<void> {
       This file contains bytes that are not valid UTF-8. Saving it here may change them; edit it over SSH instead if that matters.
     </Alert>
     <Alert v-if="justSaved" tone="ok">
-      Saved. Laravel caches its configuration during deployment, so deploy again for the changes to take effect.
-      <div style="margin-top: 6px"><AsyncButton size="sm" icon="play" busy-label="Queueing…" :run="deployNow">Deploy now</AsyncButton></div>
+      <template v-if="r.data.value.live">
+        Saved. Laravel caches its configuration during deployment, so refresh the cache
+        (<code>php artisan optimize</code> in the live release) or deploy again for the changes to take effect.
+        Queue workers keep the old values until they restart.
+      </template>
+      <template v-else>Saved. Deploy the site for the changes to take effect.</template>
+      <div class="gd-btn-row" style="margin-top: 6px">
+        <AsyncButton v-if="r.data.value.live" size="sm" icon="refresh" busy-label="Starting…" :run="refreshCache">Refresh config cache</AsyncButton>
+        <AsyncButton size="sm" icon="play" busy-label="Queueing…" :run="deployNow">Deploy now</AsyncButton>
+      </div>
     </Alert>
 
     <form class="gd-card" novalidate @submit.prevent="save.run()">
