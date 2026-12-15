@@ -41,9 +41,61 @@ export interface Site {
   keep_releases: number
   script?: string
   created_at: number
+  /** Queue worker groups, run by the administrator's process manager (WorkerGroup). */
+  workers: WorkerGroup[]
   source_label: string
   docroot_path: string
   current_path: string
+}
+
+/** One group of `php artisan queue:work` processes (plugin/src/WorkerGroup.php). */
+export interface WorkerGroup {
+  name: string
+  enabled: boolean
+  /** '' = the app's default connection. */
+  connection: string
+  /** Comma-separated; '' = the connection's default queue. */
+  queues: string
+  processes: number
+  tries: number
+  timeout: number
+  sleep: number
+  max_time: number
+  memory: number
+  backoff: number
+}
+
+export type WorkerNumber = 'processes' | 'tries' | 'timeout' | 'sleep' | 'max_time' | 'memory' | 'backoff'
+
+/** 'pending': saved, not yet picked up; 'off': the administrator turned workers off. */
+export type WorkerState =
+  | 'running' | 'starting' | 'restarting' | 'stopping' | 'stopped' | 'failed' | 'unknown'
+  | 'not_started' | 'disabled' | 'pending' | 'off'
+
+export interface WorkerGroupStatus {
+  name: string
+  enabled: boolean
+  connection: string
+  queues: string
+  processes: number
+  state: WorkerState
+  running: number
+  since: number | null
+  restarts: number | null
+  reason: string | null
+  /** The last lines of ~/.laravel-github-deploy/workers/<site>-<group>.log. */
+  log: string[]
+}
+
+export interface WorkersStatus {
+  backend: 'off' | 'systemd' | 'supervisor'
+  backend_label: string
+  /** Saved settings the server has not applied yet (within a minute). */
+  pending: boolean
+  synced_at: number | null
+  updated_at: number | null
+  error: string | null
+  groups: WorkerGroupStatus[]
 }
 
 /** A commit or release on GitHub (GitHub::commitTarget / releaseTarget). */
@@ -131,6 +183,8 @@ export interface SiteDetail extends SiteStatus {
   env_exists: boolean
   has_token: boolean
   docroot_rule: DocrootRule | null
+  /** Null when the administrator has turned workers off and the site has none. */
+  workers: WorkersStatus | null
 }
 
 /** Custom HTTPD Configurations lines that set the document root (Docroot::httpdRule). */
@@ -169,6 +223,16 @@ export interface SiteFormData {
   /** The saved script is an earlier default, unchanged (it lacks the Node.js check). */
   outdated_script: boolean
   node: NodeStatus
+  workers: {
+    backend: 'off' | 'systemd' | 'supervisor'
+    /** Worker processes the account may run, all sites together. */
+    max_processes: number
+    /** Processes of enabled groups on the account's other sites. */
+    used_elsewhere: number
+    max_groups: number
+    defaults: WorkerGroup
+    limits: Record<WorkerNumber, { min: number; max: number }>
+  }
 }
 
 /** Node.js and npm as a deploy script finds them on the PATH it starts with. */
@@ -348,6 +412,23 @@ export interface AdminSettings {
   node_path: string
   /** npm for deploy scripts; '' = next to node_path, else from PATH. */
   npm_path: string
+  /** What runs users' queue workers. */
+  workers_backend: 'off' | 'systemd' | 'supervisor'
+  /** Queue worker processes per account, all sites together. */
+  max_worker_processes: number
+}
+
+/** Queue workers as root last saw them (data/status/_workers.json). */
+export interface AdminWorkers {
+  backend: AdminSettings['workers_backend']
+  /** The process manager the workers run under now; differs while switching. */
+  applied_backend: string | null
+  updated_at: number | null
+  error: string | null
+  running: number
+  processes: number
+  failed: number
+  users: Record<string, { sites: Record<string, { running: number; processes: number; failed: number }> }>
 }
 
 export interface AccessOverride {
@@ -377,4 +458,7 @@ export interface AdminOverview {
   settings: AdminSettings
   policies: Option[]
   overrides: AccessOverride[]
+  /** `problem`: why it cannot be used on this server (null when it can). */
+  worker_backends: { key: AdminSettings['workers_backend']; label: string; problem: string | null }[]
+  workers: AdminWorkers | null
 }

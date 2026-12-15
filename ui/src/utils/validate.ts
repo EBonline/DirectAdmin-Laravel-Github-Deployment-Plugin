@@ -83,3 +83,52 @@ export function defaultBase(home: string, host: string, domains: string[]): stri
 export function utf8Length(s: string): number {
   return new TextEncoder().encode(s).length
 }
+
+// Queue worker groups: mirrors of plugin/src/WorkerGroup.php.
+
+export const WORKER_NAME = /^[a-z0-9][a-z0-9-]{0,19}$/
+export const QUEUE_CONNECTION = /^[A-Za-z0-9_-]{1,64}$/
+export const QUEUE_NAME = /^[A-Za-z0-9_.:-]{1,64}$/
+export const MAX_QUEUES = 10
+
+/** Queue names from a comma- or space-separated list, without duplicates. */
+export function splitQueues(input: string): string[] {
+  return [...new Set(input.split(/[\s,]+/).filter((q) => q !== ''))]
+}
+
+/**
+ * Errors per field of one worker group (empty when valid). Numbers are checked against the
+ * limits the server sends with the form.
+ */
+export function workerGroupErrors(
+  g: {
+    name: string
+    connection: string
+    queues: string
+    [key: string]: unknown
+  },
+  limits: Record<string, { min: number; max: number }>,
+): Record<string, string> {
+  const errors: Record<string, string> = {}
+  if (!WORKER_NAME.test(g.name.trim().toLowerCase())) {
+    errors.name = 'Use 1–20 lowercase letters, digits and dashes, for example default.'
+  }
+  const connection = g.connection.trim()
+  if (connection !== '' && !QUEUE_CONNECTION.test(connection)) {
+    errors.connection = 'Use the name of a connection in config/queue.php, such as redis or database, or leave it empty for the default.'
+  }
+  const queues = splitQueues(g.queues)
+  const bad = queues.find((q) => !QUEUE_NAME.test(q))
+  if (bad !== undefined) {
+    errors.queues = `Invalid queue name: ${bad}. Use letters, digits and . _ : -`
+  } else if (queues.length > MAX_QUEUES) {
+    errors.queues = `At most ${MAX_QUEUES} queues.`
+  }
+  for (const [key, { min, max }] of Object.entries(limits)) {
+    const v = g[key]
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
+      errors[key] = `Choose a number between ${min} and ${max}.`
+    }
+  }
+  return errors
+}

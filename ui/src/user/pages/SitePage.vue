@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import type { DocrootResult, Message, ReleaseOnDisk, SiteDetail } from '../../api/types'
+import type { CommandEntry, DocrootResult, Message, ReleaseOnDisk, SiteDetail } from '../../api/types'
 import Alert from '../../components/Alert.vue'
 import AsyncButton from '../../components/AsyncButton.vue'
 import CopyField from '../../components/CopyField.vue'
@@ -20,7 +20,7 @@ import { isBusy, useDeployWatch } from '../../composables/deploys'
 import { reportError, usePolling, useResource } from '../../composables/resource'
 import { toasts } from '../../composables/toasts'
 import { api } from '../../services'
-import { capitalize, dateTime, duration, sourceNoun, trim } from '../../utils/format'
+import { capitalize, dateTime, duration, plural, sourceNoun, trim, workerStateInfo } from '../../utils/format'
 
 const route = useRoute()
 const id = String(route.query.site ?? '')
@@ -28,7 +28,7 @@ const id = String(route.query.site ?? '')
 const r = useResource(() => api().get<SiteDetail>('site', { site: id }))
 const d = computed(() => r.data.value)
 const busy = computed(() => (d.value ? isBusy(d.value) : false))
-const poll = usePolling(r.refresh, () => (busy.value ? 3000 : 20000))
+const poll = usePolling(r.refresh, () => (busy.value ? 3000 : d.value?.workers?.pending ? 10000 : 20000))
 useDeployWatch(() => (d.value ? [d.value] : null))
 
 /** Production and staging sites deploy tags of (pre-)releases; testing sites deploy commits. */
@@ -105,6 +105,19 @@ async function setAuto(value: boolean): Promise<void> {
     autoOverride.value = null
     autoBusy.value = false
   }
+}
+
+// Queue workers: `php artisan queue:restart` makes each worker finish its job and exit; the
+// server's process manager starts it again. Runs like any Artisan command.
+const workers = computed(() => d.value?.workers ?? null)
+const workerProcesses = computed(() => (workers.value?.groups ?? []).reduce((n, g) => n + (g.enabled ? g.processes : 0), 0))
+const openWorkerLog = ref<string | null>(null)
+
+async function restartWorkers(): Promise<void> {
+  const res = await api().post<{ command: CommandEntry; message: string }>('run_command', { site: id, command: 'queue:restart', confirm: '' })
+  toasts.success(`${res.message} The workers finish their current job and start again on the live release.`, {
+    action: { label: 'See the output', to: { name: 'artisan', query: { site: id, id: res.command.id } } },
+  })
 }
 
 function repoUrl(repo: string): string {
@@ -330,6 +343,61 @@ function repoUrl(repo: string): string {
         </dl>
       </section>
     </div>
+
+    <section v-if="workers" class="gd-card">
+      <div class="gd-card-head">
+        <h2>Queue workers</h2>
+        <div class="gd-btn-row">
+          <AsyncButton
+            v-if="workers.backend !== 'off' && workerProcesses > 0 && d.current_id"
+            size="sm"
+            icon="refresh"
+            busy-label="Starting…"
+            :disabled="!!d.command || !!d.running"
+            :reason="d.command ? 'An Artisan command is running' : d.running ? 'A deployment is running' : undefined"
+            :run="restartWorkers"
+          >
+            Restart workers
+          </AsyncButton>
+          <RouterLink class="gd-btn gd-btn-sm" :to="{ name: 'edit', query: { site: id } }"><Icon name="settings" />Change</RouterLink>
+        </div>
+      </div>
+      <Alert v-if="workers.backend === 'off'" tone="info">
+        Your server administrator has turned queue workers off, so the groups of this site do not run.
+      </Alert>
+      <Alert v-else-if="workers.error" tone="err"><strong>The server could not apply the worker settings:</strong> {{ workers.error }}</Alert>
+      <p v-if="workers.groups.length === 0" class="gd-muted">
+        No queue workers. Add them in the <RouterLink :to="{ name: 'edit', query: { site: id } }">site settings</RouterLink> if the
+        application dispatches jobs to a queue.
+      </p>
+      <div v-else class="gd-workers">
+        <div v-for="g in workers.groups" :key="g.name">
+          <div class="gd-worker-row">
+            <strong>{{ g.name }}</strong>
+            <span class="gd-badge" :class="`gd-badge-${workerStateInfo(g.state, g.running, g.processes).tone}`">
+              <span v-if="workerStateInfo(g.state, g.running, g.processes).live" class="gd-dot is-live" aria-hidden="true"></span>
+              {{ workerStateInfo(g.state, g.running, g.processes).label }}
+            </span>
+            <span class="gd-muted">
+              {{ plural(g.processes, 'process', 'processes') }} · {{ g.connection || 'default connection' }} ·
+              {{ g.queues ? `queues ${g.queues}` : 'default queue' }}
+              <template v-if="g.state === 'running' && g.since"> · up since <RelativeTime :ts="g.since" /></template>
+              <template v-if="g.restarts"> · restarted {{ plural(g.restarts, 'time') }}</template>
+            </span>
+            <button v-if="g.log.length" type="button" class="gd-link gd-small" @click="openWorkerLog = openWorkerLog === g.name ? null : g.name">
+              <Icon name="terminal" />{{ openWorkerLog === g.name ? 'Hide log' : 'Log' }}
+            </button>
+          </div>
+          <p v-if="g.reason" class="gd-hint" style="margin: 2px 0 0">{{ g.reason }}</p>
+          <pre v-if="openWorkerLog === g.name" class="gd-log is-mini">{{ g.log.join('\n') }}</pre>
+        </div>
+      </div>
+      <p v-if="workers.backend !== 'off' && workers.groups.length" class="gd-hint">
+        <template v-if="workers.pending">Your latest changes are applied within a minute. </template>
+        Kept running by the server ({{ workers.backend_label }}). After a deployment, <code>$RESTART_QUEUES()</code> restarts them on the
+        new code.
+      </p>
+    </section>
 
     <section class="gd-card gd-flush">
       <div class="gd-card-head"><h2>Deployments</h2></div>

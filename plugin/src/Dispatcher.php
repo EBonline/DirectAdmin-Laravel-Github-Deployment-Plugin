@@ -6,8 +6,9 @@ namespace GitDeploy;
 
 /**
  * Root cron entry point (every minute). Finds DirectAdmin users that may use the
- * plugin and have sites, and starts one background worker per user (bounded by
- * max_parallel). Never reads the content of user-owned files.
+ * plugin and have sites, starts one background worker per user (bounded by
+ * max_parallel), and keeps their queue workers in step (QueueWorkers). Never reads
+ * the content of user-owned files.
  */
 final class Dispatcher
 {
@@ -46,6 +47,9 @@ final class Dispatcher
         foreach ($started as $user) {
             $foreground ? (new Worker($this->env))->run($user) : $this->spawn($user);
         }
+
+        // Queue workers: follow settings changes and stop the workers of users who left.
+        (new QueueWorkers($this->env))->tick($settings, $candidates);
 
         Worker::writeStatus($this->env, '_dispatcher', [
             'last_run' => time(),

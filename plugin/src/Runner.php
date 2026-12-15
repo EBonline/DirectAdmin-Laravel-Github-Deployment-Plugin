@@ -56,6 +56,31 @@ final class Runner
         return $result;
     }
 
+    /**
+     * The queue worker groups of every site, for root to turn into systemd units or
+     * Supervisor programs (QueueWorkers). Quick: no git, no GitHub, no locks, so worker
+     * changes apply while a deployment runs.
+     *
+     * @return array{workers:list<array{site:string,php:string,base_path:string,has_release:bool,groups:list<array>}>}
+     */
+    public function workerReport(): array
+    {
+        $out = [];
+        foreach ((new Sites($this->ud))->all() as $site) {
+            if ($site->workers === []) {
+                continue;
+            }
+            $out[] = [
+                'site' => $site->id,
+                'php' => $site->php,
+                'base_path' => $site->basePath,
+                'has_release' => is_file($site->currentPath() . '/artisan'),
+                'groups' => $site->workers,
+            ];
+        }
+        return ['workers' => $out];
+    }
+
     /** @return bool whether a release was activated */
     private function processSite(Site $site, bool $forcePoll): bool
     {

@@ -106,7 +106,73 @@ final class UserApi extends JsonApi
             'env_exists' => is_file($site->sharedDir() . '/.env'),
             'has_token' => $this->creds->tokenFor($site->id) !== null,
             'docroot_rule' => Docroot::httpdRule($site, Domains::forHome($this->ud->home)),
+            'workers' => $this->workerStatus($site),
         ];
+    }
+
+    /**
+     * How the site's queue workers are doing, from the status file root writes every minute
+     * (QueueWorkers). Null when workers are off and the site has none.
+     */
+    private function workerStatus(Site $site): ?array
+    {
+        $backend = (string) $this->settings->get('workers_backend');
+        if ($backend === 'off' && $site->workers === []) {
+            return null;
+        }
+        $file = Store::read(QueueWorkers::statusFile($this->env, $this->ud->user));
+        $synced = $backend !== 'off' && ($file['backend'] ?? null) === $backend;
+        // Saved settings that root has not picked up yet (it stats sites.json every minute).
+        $pending = $backend !== 'off' && (!$synced || ($file['signature'] ?? null) !== QueueWorkers::signature($this->ud->home));
+        $groups = [];
+        foreach ($site->workers as $g) {
+            $st = $synced && is_array($file['sites'][$site->id][$g['name']] ?? null) ? $file['sites'][$site->id][$g['name']] : null;
+            $state = match (true) {
+                $backend === 'off' => 'off',
+                $st !== null => (string) ($st['state'] ?? 'unknown'),
+                !$g['enabled'] => 'disabled',
+                $pending => 'pending',
+                default => 'unknown',
+            };
+            $groups[] = [
+                'name' => $g['name'],
+                'enabled' => $g['enabled'],
+                'connection' => $g['connection'],
+                'queues' => $g['queues'],
+                'processes' => $g['processes'],
+                'state' => $state,
+                'running' => (int) ($st['running'] ?? 0),
+                'since' => isset($st['since']) ? (int) $st['since'] : null,
+                'restarts' => isset($st['restarts']) ? (int) $st['restarts'] : null,
+                'reason' => $backend === 'off' ? 'The administrator has turned queue workers off.' : (isset($st['reason']) ? (string) $st['reason'] : null),
+                'log' => self::tailLines($this->ud->workerLogFile($site->id, $g['name']), 30),
+            ];
+        }
+        return [
+            'backend' => $backend,
+            'backend_label' => Settings::WORKER_BACKENDS[$backend] ?? $backend,
+            'pending' => $pending,
+            'synced_at' => $synced ? (int) ($file['synced_at'] ?? 0) : null,
+            'updated_at' => $synced ? (int) ($file['updated_at'] ?? 0) : null,
+            'error' => $synced && is_string($file['error'] ?? null) ? $file['error'] : null,
+            'groups' => $groups,
+        ];
+    }
+
+    /** @return list<string> the last $n lines of a file (empty when it does not exist) */
+    private static function tailLines(string $file, int $n): array
+    {
+        $size = @filesize($file);
+        if ($size === false || $size === 0 || is_link($file)) {
+            return [];
+        }
+        $chunk = min($size, 16384);
+        $data = (string) @file_get_contents($file, false, null, $size - $chunk, $chunk);
+        $lines = explode("\n", rtrim($data, "\n"));
+        if ($chunk < $size) {
+            array_shift($lines); // partial first line
+        }
+        return array_map(static fn (string $l): string => substr($l, 0, 1000), array_slice($lines, -$n));
     }
 
     private function siteForm(): array
@@ -137,6 +203,14 @@ final class UserApi extends JsonApi
             'default_script' => ScriptBuilder::defaultScript($this->env),
             'outdated_script' => $existing !== null && ScriptBuilder::isPreviousDefault($existing->script),
             'node' => $this->nodeStatus($site),
+            'workers' => [
+                'backend' => (string) $this->settings->get('workers_backend'),
+                'max_processes' => $this->settings->int('max_worker_processes'),
+                'used_elsewhere' => (new SiteForm($this->env, $this->ud, $this->settings, $this->sites))->workerProcessesElsewhere($site->id),
+                'max_groups' => WorkerGroup::MAX_PER_SITE,
+                'defaults' => WorkerGroup::DEFAULTS,
+                'limits' => array_map(static fn (array $r): array => ['min' => $r[0], 'max' => $r[1]], WorkerGroup::NUMBERS),
+            ],
         ];
     }
 
@@ -404,8 +478,12 @@ final class UserApi extends JsonApi
     {
         $id = self::str($p, 'site');
         $existing = $id !== '' ? $this->site($id) : null;
-        [$site, $errors] = (new SiteForm($this->env, $this->ud, $this->settings, $this->sites))
-            ->fromRequest($this->req->withPost($p), $existing);
+        $form = new SiteForm($this->env, $this->ud, $this->settings, $this->sites);
+        [$site, $errors] = $form->fromRequest($this->req->withPost($p), $existing);
+        // A JSON list, not a form field. Not posted (older clients): keep the current groups.
+        if (array_key_exists('workers', $p)) {
+            $errors += $form->workers($site, $p['workers']);
+        }
 
         $tokenInput = self::str($p, 'site_token');
         $clearToken = !empty($p['clear_site_token']);
@@ -443,8 +521,9 @@ final class UserApi extends JsonApi
                 return $s;
             });
         }
+        $workersChanged = $site->workers !== ($existing->workers ?? []);
         $message = match (true) {
-            $existing !== null => 'Site saved.',
+            $existing !== null => 'Site saved.' . ($workersChanged && $this->settings->get('workers_backend') !== 'off' ? ' Queue workers are updated within a minute.' : ''),
             $site->autoDeploy => 'Site created. The first deployment starts within a minute.',
             default => 'Site created. Automatic deployments are off, so deploy it when you are ready.',
         };
@@ -524,8 +603,14 @@ final class UserApi extends JsonApi
             @unlink($f);
         }
         Fs::remove($this->ud->logDir($site->id));
+        foreach ($site->workers as $g) {
+            $log = $this->ud->workerLogFile($site->id, $g['name']);
+            @unlink($log);
+            @unlink($log . '.1');
+        }
         Fs::remove($this->ud->repoDir($site->id));
-        return ['message' => "Site {$site->hostname} removed. Its files in {$site->basePath} were left untouched."];
+        return ['message' => "Site {$site->hostname} removed. Its files in {$site->basePath} were left untouched."
+            . ($site->workers !== [] && $this->settings->get('workers_backend') !== 'off' ? ' Its queue workers stop within a minute.' : '')];
     }
 
     private function setAuto(array $p): array

@@ -100,6 +100,15 @@ final class UserData
         return $this->dir . '/locks/' . self::id($site) . '.cmd.lock';
     }
 
+    /** Output of the site's queue workers, written by bin/queue-worker.sh. */
+    public function workerLogFile(string $site, string $group): string
+    {
+        if (preg_match(WorkerGroup::NAME_PATTERN, $group) !== 1) {
+            throw new \InvalidArgumentException('Invalid worker group.');
+        }
+        return $this->dir . '/workers/' . self::id($site) . '-' . $group . '.log';
+    }
+
     public function tmpDir(): string
     {
         return $this->dir . '/tmp';

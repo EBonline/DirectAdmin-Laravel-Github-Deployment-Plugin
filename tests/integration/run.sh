@@ -743,4 +743,50 @@ assert_contains "$(adminapi save_settings '{"node_path":"","npm_path":""}')" "De
 api site_form "site=test-example-test" >/dev/null
 [ ! -L "$DATA/node-bin/node" ] && [ ! -L "$DATA/node-bin/npm" ] && pass "the user's node-bin links are removed with the override" || fail "node-bin links left behind"
 
+section "Queue workers (systemd and Supervisor; test mode records systemctl and supervisorctl)"
+echo "suspended=no" > "$T/da-users/$ME/user.conf"
+mkdir -p "$T/systemd" "$T/supervisor"
+export GIT_DEPLOY_SYSTEMD_DIR=$T/systemd GIT_DEPLOY_SUPERVISOR_DIR=$T/supervisor GIT_DEPLOY_WORKERS_CTL_LOG=$T/ctl.log
+dispatch() { "$PHP" -c "$PLUGIN/php.ini" "$PLUGIN/bin/dispatcher.php" --foreground; }
+worker_payload() { # workers-json: the testing site as saved, with these worker groups
+    W="$1" F="$DATA/sites.json" "$PHP" -r '$s = json_decode(file_get_contents(getenv("F")), true)["sites"]["test-example-test"]; $s["site"] = $s["id"]; $s["shared_paths"] = implode("\n", $s["shared_paths"]); $s["workers"] = json_decode(getenv("W"), true); echo json_encode($s);'
+}
+assert_eq "$(jget "$(api site_form "site=test-example-test")" workers.backend)" off "workers are off until the admin chooses a process manager"
+assert_contains "$(adminapi save_settings '{"workers_backend":"systemd","max_worker_processes":3}')" "Users can now add queue workers" "the admin turns on systemd workers"
+assert_contains "$(api save_site "" "$(worker_payload '[{"name":"default","processes":4}]')")" "Your account may run 3 worker processes in all" "the admin's process limit is enforced"
+assert_contains "$(api save_site "" "$(worker_payload '[{"name":"default","queues":"high default;rm"}]')")" '"workers.0.queues"' "unsafe queue names are refused per field"
+OUT=$(api save_site "" "$(worker_payload '[{"name":"default","queues":"high,default","processes":2},{"name":"mail","queues":"mail","enabled":false}]')")
+assert_contains "$OUT" "Queue workers are updated within a minute" "worker groups saved"
+assert_eq "$(jget "$(api site "site=test-example-test")" workers.groups.0.state)" pending "the site page shows the change as pending"
+dispatch
+UNIT=$(ls "$T/systemd")
+assert_contains "$UNIT" "lgd-$ME-test-example-test-default-" "a systemd template unit is written for the group"
+assert_contains "$(cat "$T/systemd/$UNIT")" "ExecStart=/usr/bin/env -i HOME=$HOME_DIR USER=$ME" "the worker runs as the user with a clean environment"
+assert_contains "$(cat "$T/systemd/$UNIT")" "queue-worker.sh $TB $PHP test-example-test-default --queue=high,default" "through the wrapper, in the site's base path"
+assert_contains "$(cat "$T/ctl.log")" "systemctl enable --now ${UNIT%@.service}@1.service ${UNIT%@.service}@2.service" "both processes are enabled and started"
+OUT=$(api site "site=test-example-test")
+assert_eq "$(jget "$OUT" workers.pending)" false "the site page sees the change applied"
+assert_eq "$(jget "$OUT" workers.groups.0.running)" 2 "with both processes running"
+assert_eq "$(jget "$OUT" workers.groups.1.state)" disabled "a group that is off is shown as off"
+assert_eq "$(stat -c %a "$T/plugin-data/workers/$ME.json")" 640 "the status file is readable by the user's group only"
+assert_contains "$(adminapi overview)" '"label":"Queue workers","value":"systemd: 2 of 2 processes running (1 account)"' "the admin diagnostics count the workers"
+(cd / && HOME=$HOME_DIR sh "$PLUGIN/bin/queue-worker.sh" "$TB" "$PHP" test-example-test-default --tries=1)
+assert_contains "$(cat "$DATA/workers/test-example-test-default.log")" "artisan queue:work --tries=1 --no-interaction in $TB/releases/" "the wrapper runs queue:work in the live release and logs as the user"
+assert_contains "$(api site "site=test-example-test")" "artisan queue:work --tries=1" "the site page shows the worker log"
+rm -f "$T/ctl.log"
+assert_contains "$(adminapi save_settings '{"workers_backend":"supervisor"}')" "Queue workers move to Supervisor" "the admin switches to Supervisor"
+dispatch
+[ -z "$(ls "$T/systemd")" ] && pass "the systemd unit is removed" || fail "systemd unit left behind"
+CONF=$(ls "$T/supervisor")
+assert_contains "$(cat "$T/supervisor/$CONF")" "numprocs=2" "a Supervisor program replaces it"
+assert_contains "$(cat "$T/ctl.log")" "supervisorctl update ${CONF%.conf}" "and Supervisor loads it"
+adminapi set_access "{\"user\":\"$ME\",\"value\":\"deny\"}" >/dev/null
+dispatch
+[ -z "$(ls "$T/supervisor")" ] && pass "workers stop when the user loses access" || fail "program left behind after access was denied"
+adminapi remove_access "{\"user\":\"$ME\"}" >/dev/null
+dispatch
+[ -n "$(ls "$T/supervisor")" ] && pass "and come back with it" || fail "program not restored"
+"$PHP" -c "$PLUGIN/php.ini" "$PLUGIN/bin/queue-workers.php" --remove-all
+[ -z "$(ls "$T/supervisor")" ] && pass "uninstalling removes every worker" || fail "remove-all left programs behind"
+
 printf '\n\033[32mAll %d checks passed.\033[0m\n' "$PASS"

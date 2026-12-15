@@ -52,11 +52,13 @@ final class AdminApi extends JsonApi
         usort($users, static fn (array $a, array $b): int => strcmp($a['user'], $b['user']));
         ksort($nvm, SORT_STRING);
         $dispatcher = Store::read(Worker::statusDir($this->env) . '/_dispatcher.json');
+        $workers = $this->workerSummary();
         return [
             'users' => $users,
             'dispatcher' => $dispatcher !== [] ? $dispatcher : null,
+            'workers' => $workers,
             'cron_stale_after' => self::CRON_STALE_AFTER,
-            'diagnostics' => $this->diagnostics($nvm),
+            'diagnostics' => $this->diagnostics($nvm, $workers),
             'writable' => $this->writable(),
             'identity' => $this->identity,
             'data_owner' => $this->dataOwner(),
@@ -78,6 +80,49 @@ final class AdminApi extends JsonApi
                 Settings::POLICIES,
             ),
             'overrides' => $this->overrides(),
+            'worker_backends' => array_map(
+                fn (string $k, string $label): array => [
+                    'key' => $k,
+                    'label' => $label,
+                    'problem' => WorkerBackend::for($this->env, $k)?->problem(),
+                ],
+                array_keys(Settings::WORKER_BACKENDS),
+                Settings::WORKER_BACKENDS,
+            ),
+        ];
+    }
+
+    /**
+     * Queue workers as root last saw them (QueueWorkers writes it every minute), with totals.
+     * Null when they are off and nothing is left running.
+     */
+    private function workerSummary(): ?array
+    {
+        $backend = (string) Settings::load($this->env)->get('workers_backend');
+        $st = Store::read(Worker::statusDir($this->env) . '/_workers.json');
+        if ($backend === 'off' && ($st === [] || ($st['backend'] ?? 'off') === 'off')) {
+            return null;
+        }
+        $running = 0;
+        $processes = 0;
+        $failed = 0;
+        $users = is_array($st['users'] ?? null) ? $st['users'] : [];
+        foreach ($users as $u) {
+            foreach (is_array($u['sites'] ?? null) ? $u['sites'] : [] as $site) {
+                $running += (int) ($site['running'] ?? 0);
+                $processes += (int) ($site['processes'] ?? 0);
+                $failed += (int) ($site['failed'] ?? 0);
+            }
+        }
+        return [
+            'backend' => $backend,
+            'applied_backend' => isset($st['backend']) ? (string) $st['backend'] : null,
+            'updated_at' => isset($st['updated_at']) ? (int) $st['updated_at'] : null,
+            'error' => isset($st['error']) ? (string) $st['error'] : null,
+            'running' => $running,
+            'processes' => $processes,
+            'failed' => $failed,
+            'users' => $users,
         ];
     }
 
@@ -157,7 +202,7 @@ final class AdminApi extends JsonApi
      * @param array<string,array{version:string,npm:bool}> $nvm see nodeRows()
      * @return list<array{label:string,value:string,ok:bool,optional:bool}>
      */
-    private function diagnostics(array $nvm): array
+    private function diagnostics(array $nvm, ?array $workers): array
     {
         $runuser = Proc::which(['/usr/sbin/runuser', '/sbin/runuser', '/usr/bin/runuser']);
         $composer = Php::composer($this->env);
@@ -176,6 +221,7 @@ final class AdminApi extends JsonApi
             ['PHP versions', $versions !== [] ? implode(', ', array_map([Php::class, 'label'], array_map('strval', array_keys($versions)))) : 'only the server default', true],
             ['Composer', $composer ?? 'not found (deploy scripts fall back to "composer" on PATH)', $composer !== null],
             ...$this->nodeRows($nvm),
+            ...$this->workerRows($workers),
         ];
         return array_map(
             static fn (array $r): array => ['label' => $r[0], 'value' => $r[1], 'ok' => $r[2], 'optional' => $r[3] ?? false],
@@ -248,6 +294,38 @@ final class AdminApi extends JsonApi
         ];
     }
 
+    /** Queue workers: the process manager, and how the workers are doing. */
+    private function workerRows(?array $workers): array
+    {
+        $backend = (string) Settings::load($this->env)->get('workers_backend');
+        $supervisor = new SupervisorBackend($this->env);
+        $supervisorDir = $this->env->supervisorIncludeDir();
+        $supervisorValue = $supervisor->problem() === null
+            ? (SupervisorBackend::binary() ?? 'supervisorctl') . ', programs in ' . ($supervisorDir[0] ?? '?')
+            : (string) $supervisor->problem();
+        $rows = [];
+        if ($backend === 'off') {
+            $rows[] = ['Queue workers', 'off: users run their own (see the settings below)', true, true];
+        } else {
+            $problem = WorkerBackend::for($this->env, $backend)?->problem();
+            $stale = $workers === null || $workers['updated_at'] === null || time() - $workers['updated_at'] > self::CRON_STALE_AFTER;
+            $value = match (true) {
+                $problem !== null => Settings::WORKER_BACKENDS[$backend] . ': ' . $problem,
+                $workers !== null && $workers['error'] !== null => Settings::WORKER_BACKENDS[$backend] . ': ' . $workers['error'],
+                $stale => Settings::WORKER_BACKENDS[$backend] . ': waiting for the next cron run',
+                default => Settings::WORKER_BACKENDS[$backend] . ": {$workers['running']} of {$workers['processes']} processes running"
+                    . ($workers['failed'] > 0 ? ", {$workers['failed']} worker group(s) failing" : '')
+                    . ' (' . count($workers['users']) . ' account' . (count($workers['users']) === 1 ? '' : 's') . ')',
+            };
+            $rows[] = ['Queue workers', $value, $problem === null && ($workers['error'] ?? null) === null && ($workers['failed'] ?? 0) === 0];
+        }
+        // Only of interest when it is installed or chosen.
+        if ($backend === 'supervisor' || $supervisor->problem() === null) {
+            $rows[] = ['Supervisor', $supervisorValue, $supervisor->problem() === null];
+        }
+        return $rows;
+    }
+
     /**
      * "alice 22.11.0, bob 24.1.0 and 3 more": user names, each with a detail ('' for none).
      *
@@ -285,6 +363,12 @@ final class AdminApi extends JsonApi
         if ($errors !== []) {
             throw ApiError::validation($errors);
         }
+        if ($values['workers_backend'] !== $before['workers_backend']) {
+            $problem = WorkerBackend::for($this->env, $values['workers_backend'])?->problem();
+            if ($problem !== null) {
+                throw ApiError::validation(['workers_backend' => $problem]);
+            }
+        }
         // Run the Node.js override before saving it, so deployments never start with a broken one.
         [$errors, $nodeSummary] = Toolchain::checkOverride($values);
         if ($errors !== []) {
@@ -295,6 +379,13 @@ final class AdminApi extends JsonApi
         $nodeChanged = $values['node_path'] !== $before['node_path'] || $values['npm_path'] !== $before['npm_path'];
         if ($nodeChanged) {
             $message .= ' ' . ($nodeSummary ?? 'Deploy scripts find Node.js and npm on PATH again.');
+        }
+        if ($values['workers_backend'] !== $before['workers_backend']) {
+            $message .= ' ' . match (true) {
+                $values['workers_backend'] === 'off' => 'Queue workers run by the plugin are stopped within a minute.',
+                $before['workers_backend'] === 'off' => 'Users can now add queue workers to their sites.',
+                default => 'Queue workers move to ' . Settings::WORKER_BACKENDS[$values['workers_backend']] . ' within a few minutes.',
+            };
         }
         return ['settings' => $values, 'message' => $message];
     }

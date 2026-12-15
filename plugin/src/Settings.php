@@ -17,6 +17,14 @@ final class Settings
         'access_policy' => 'ssh',    // ssh | all | allowlist
         'node_path' => '',           // Node.js for deploy scripts ('' = from PATH)
         'npm_path' => '',            // npm for deploy scripts ('' = next to node_path, else from PATH)
+        'workers_backend' => 'off',  // off | systemd | supervisor: what runs users' queue workers
+        'max_worker_processes' => 4, // queue worker processes per user, all sites together
+    ];
+
+    public const WORKER_BACKENDS = [
+        'off' => 'Off',
+        'systemd' => 'systemd',
+        'supervisor' => 'Supervisor',
     ];
 
     public const POLICIES = [
@@ -68,6 +76,7 @@ final class Settings
             'max_keep_releases' => [1, 50],
             'deploy_timeout' => [1, 180],
             'max_parallel' => [1, 32],
+            'max_worker_processes' => [0, 64],
         ];
         $out = self::DEFAULTS;
         foreach ($ranges as $key => [$min, $max]) {
@@ -89,6 +98,12 @@ final class Settings
             $policy = 'ssh';
         }
         $out['access_policy'] = $policy;
+        $backend = (string) ($input['workers_backend'] ?? 'off');
+        if (!isset(self::WORKER_BACKENDS[$backend])) {
+            $errors['workers_backend'] = 'Unknown process manager.';
+            $backend = 'off';
+        }
+        $out['workers_backend'] = $backend;
         // Only the form here: this runs on every load. Toolchain::checkOverride() runs them on save.
         foreach (['node_path', 'npm_path'] as $key) {
             $path = trim((string) ($input[$key] ?? ''));

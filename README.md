@@ -12,6 +12,7 @@ Each site follows a branch, GitHub pre-releases or GitHub releases. The plugin b
 - git 2.31 or newer.
 - Outbound HTTPS to `api.github.com` and `github.com`.
 - Composer is used from `/usr/local/bin/composer`. If it is missing, `install.sh` downloads `composer.phar` and verifies its SHA-256.
+- Supervisor, *optional*: only when the admin chooses it to run queue workers instead of systemd. See [Installing Supervisor](docs/queue-workers.md#installing-supervisor).
 - Node.js 22 or newer with npm, *optional*: only for apps that build frontend assets during the deploy. It can be installed system-wide, set by the admin, or installed per user with nvm. See [Node.js](docs/deploy-scripts.md#nodejs).
 
 ## Installing
@@ -75,7 +76,7 @@ By default, only users with SSH access can use the plugin, because a deploy scri
    - **Deploy now**, **Choose a release/commit…** and **Roll back** are queued and start within a minute.
    - Turning **Auto-deploy** off keeps checking GitHub and shows *"New release available"*, but deploys only when you ask.
 
-Laravel's scheduler and queue workers are not managed by the plugin. Run them with DirectAdmin cron jobs pointing at `current`, for example `cd ~/domains/example.com/current && php artisan schedule:run`. Workers pick up new code after `$RESTART_QUEUES()`.
+**Queue workers** can be run by the plugin, under systemd or Supervisor, once the admin turns them on (see [Queue workers](docs/queue-workers.md)). The admin also sets how many processes each user may run. Laravel's scheduler is not managed by the plugin: run it with a DirectAdmin cron job pointing at `current`, for example `cd ~/domains/example.com/current && php artisan schedule:run`.
 
 ## Updating
 
@@ -90,7 +91,7 @@ New versions come from GitHub through DirectAdmin's own Plugin Manager. `plugin.
 ## Uninstalling
 
 - **Removing a site** in the interface deletes its configuration, history, logs and cache. Deployed files (`releases/`, `current`, the shared directory) are left untouched.
-- **Uninstalling the plugin** removes the cron job. Deployed sites keep running, and users' `~/.laravel-github-deploy` folders are not removed.
+- **Uninstalling the plugin** removes the cron job, and stops and removes the queue workers it runs. Deployed sites keep running, and users' `~/.laravel-github-deploy` folders are not removed.
 
 ## What it does
 
@@ -100,6 +101,7 @@ New versions come from GitHub through DirectAdmin's own Plugin Manager. `plugin.
 - Every app runs from `current`, a symlink to a directory in `releases/`. A deploy builds the new release next to the running one. The symlink switches only after the whole deploy script has succeeded. If a step fails, the release is thrown away and the site keeps running. See [Deploy scripts](docs/deploy-scripts.md).
 - Rollback to any retained release, deploy a specific release or commit, edit the shared `.env`, and follow a live deploy log.
 - Read the app's own Laravel logs (`storage/logs/*.log` of the live release) and follow new lines as they are written. The plugin only reads them.
+- Keep queue workers running per site, as the user, under systemd or Supervisor (the admin's choice). Their state and log are on the site page. See [Queue workers](docs/queue-workers.md).
 - Run Artisan commands in the live release without SSH, such as `migrate:status`, `optimize:clear` or `queue:restart`, and follow their output live. See [Artisan commands](docs/artisan.md).
 - Admins get an overview of every site plus global settings and per-user access.
 - A Vue interface that keeps you informed: deployments are followed live from *queued* to *live* with a running log, every action shows what it is doing and how it went, and destructive actions ask first.
@@ -111,12 +113,13 @@ More detail:
 | [docs/deploy-scripts.md](docs/deploy-scripts.md) | the deploy pipeline, the default script, its variables and Forge aliases, Node.js |
 | [docs/document-root.md](docs/document-root.md) | pointing a domain or subdomain at `current/public` |
 | [docs/artisan.md](docs/artisan.md) | running Artisan commands from the plugin |
+| [docs/queue-workers.md](docs/queue-workers.md) | queue workers under systemd or Supervisor |
 | [docs/admin-settings.md](docs/admin-settings.md) | admin settings, access, who owns `data/`, where files are stored |
 | [docs/how-it-works.md](docs/how-it-works.md) | cron, dispatcher, worker and runner; the JSON API; the layout of a site |
 
 ## Security
 
-The plugin is built so that root never runs user code: everything a deployment or Artisan command does runs as the DirectAdmin user, and root only starts `runuser`, reads its summary and reloads PHP-FPM. A deploy script can still run any command as its user, which is why only users with SSH access may use the plugin by default. On CloudLinux/CageFS, `runuser` from root does not enter the user's cage. See [How it works](docs/how-it-works.md).
+The plugin is built so that root never runs user code: everything a deployment or Artisan command does runs as the DirectAdmin user, and root only starts `runuser`, reads its summary, reloads PHP-FPM and writes the systemd units or Supervisor programs that run queue workers as the user. A deploy script can still run any command as its user, which is why only users with SSH access may use the plugin by default. On CloudLinux/CageFS, `runuser` from root does not enter the user's cage. See [How it works](docs/how-it-works.md).
 
 Please report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
 

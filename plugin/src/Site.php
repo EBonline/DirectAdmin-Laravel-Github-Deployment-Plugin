@@ -34,6 +34,8 @@ final class Site
     public int $keepReleases = 5;
     public string $script = '';
     public int $createdAt = 0;
+    /** @var list<array> queue worker groups (WorkerGroup), run by the admin's process manager */
+    public array $workers = [];
 
     public static function fromArray(array $a): self
     {
@@ -56,6 +58,7 @@ final class Site
         $s->keepReleases = max(1, (int) ($a['keep_releases'] ?? 5));
         $s->script = (string) ($a['script'] ?? '');
         $s->createdAt = (int) ($a['created_at'] ?? 0);
+        $s->workers = WorkerGroup::cleanList($a['workers'] ?? []);
         return $s;
     }
 
@@ -77,6 +80,7 @@ final class Site
             'keep_releases' => $this->keepReleases,
             'script' => $this->script,
             'created_at' => $this->createdAt,
+            'workers' => $this->workers,
         ];
     }
 

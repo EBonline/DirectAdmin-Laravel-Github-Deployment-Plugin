@@ -30,6 +30,11 @@ export GIT_DEPLOY_PHP_BIN=$PHP
 export GIT_DEPLOY_COMPOSER=$FIX/bin/composer
 export GIT_DEPLOY_PHP_DIR_GLOB=$FIX/no-php-dirs
 export GIT_DEPLOY_DA_USERS_DIR=$FIX/da-users
+# Queue workers: units and programs are written here; systemctl and supervisorctl are only logged.
+mkdir -p "$FIX/systemd" "$FIX/supervisor"
+export GIT_DEPLOY_SYSTEMD_DIR=$FIX/systemd
+export GIT_DEPLOY_SUPERVISOR_DIR=$FIX/supervisor
+export GIT_DEPLOY_WORKERS_CTL_LOG=$FIX/workers-ctl.log
 export GD_DEV_FIXTURE=$FIX
 export PHP_CLI_SERVER_WORKERS=4
 unset USERNAME || true

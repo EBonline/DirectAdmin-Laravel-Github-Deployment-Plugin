@@ -33,6 +33,11 @@ const lastRun = computed(() => d.value?.dispatcher?.last_run ?? null)
 const cronHealthy = computed(() => !!lastRun.value && now.value - lastRun.value <= (d.value?.cron_stale_after ?? 300))
 const allSites = computed(() => (d.value?.users ?? []).flatMap((u) => u.sites.map((s) => ({ user: u.user, updated_at: u.updated_at, ...s }))))
 const userErrors = computed(() => (d.value?.users ?? []).filter((u) => u.error))
+/** Worker processes per site as root last saw them, keyed user/site. */
+function siteWorkers(user: string, site: string): { running: number; processes: number; failed: number } | null {
+  return d.value?.workers?.users[user]?.sites[site] ?? null
+}
+const workerBackendInfo = computed(() => d.value?.worker_backends.find((b) => b.key === form.workers_backend) ?? null)
 const failing = computed(() => allSites.value.filter((s) => s.last_status === 'failed' || s.last_status === 'failed_after_activation' || s.poll_error))
 const diagProblems = computed(() => (d.value?.diagnostics ?? []).filter((x) => !x.ok && !x.optional).length)
 /** Why the settings and overrides are disabled ('' when they can be changed). */
@@ -68,6 +73,8 @@ const form = reactive<AdminSettings>({
   access_policy: 'ssh',
   node_path: '',
   npm_path: '',
+  workers_backend: 'off',
+  max_worker_processes: 4,
 })
 const savedSettings = ref<string | null>(null)
 const errors = reactive<Record<string, string>>({})
@@ -88,6 +95,7 @@ const RANGES: Record<string, [number, number]> = {
   keep_releases: [1, 50],
   max_keep_releases: [1, 50],
   max_parallel: [1, 32],
+  max_worker_processes: [0, 64],
 }
 
 function validate(): boolean {
@@ -116,6 +124,24 @@ const saveSettings = useTask(async () => {
   if (!validate()) {
     toasts.error('Please correct the highlighted settings.')
     return
+  }
+  // Switching the process manager stops or moves every worker the plugin runs: ask first.
+  const before = savedSettings.value ? (JSON.parse(savedSettings.value) as AdminSettings).workers_backend : form.workers_backend
+  const running = d.value?.workers?.processes ?? 0
+  if (before !== form.workers_backend && before !== 'off' && running > 0) {
+    const label = d.value?.worker_backends.find((b) => b.key === form.workers_backend)?.label ?? form.workers_backend
+    const ok = await confirm({
+      title: form.workers_backend === 'off' ? 'Stop all queue workers?' : `Move the queue workers to ${label}?`,
+      message:
+        form.workers_backend === 'off'
+          ? `The ${running} worker processes the plugin runs are stopped within a minute. Users' jobs stay in their queues until workers run again.`
+          : `The ${running} worker processes the plugin runs are stopped and started again under ${label} within a few minutes. Jobs that are running are given time to finish.`,
+      confirmLabel: form.workers_backend === 'off' ? 'Stop workers' : 'Move workers',
+      tone: form.workers_backend === 'off' ? 'danger' : undefined,
+    })
+    if (!ok) {
+      return
+    }
   }
   try {
     const res = await api().post<{ settings: AdminSettings; message: string }>('save_settings', { ...form })
@@ -297,6 +323,7 @@ watch(d, () => {
               <th>Site</th>
               <th class="gd-hide-sm">Live</th>
               <th>Last deployment</th>
+              <th v-if="d.workers" class="gd-hide-sm">Workers</th>
               <th class="gd-hide-sm">Reported</th>
             </tr>
           </thead>
@@ -314,6 +341,17 @@ watch(d, () => {
                 <span class="gd-muted gd-small"> <RelativeTime :ts="s.last_at" never="" /></span>
                 <div v-if="s.last_error && s.last_status !== 'success'" class="gd-sub gd-err-text">{{ trim(s.last_error, 160) }}</div>
                 <div v-if="s.poll_error" class="gd-sub gd-err-text">GitHub: {{ trim(s.poll_error, 160) }}</div>
+              </td>
+              <td v-if="d.workers" class="gd-hide-sm gd-nowrap">
+                <template v-if="siteWorkers(s.user, s.id)">
+                  <span
+                    class="gd-badge"
+                    :class="siteWorkers(s.user, s.id)!.failed > 0 ? 'gd-badge-err' : siteWorkers(s.user, s.id)!.running < siteWorkers(s.user, s.id)!.processes ? 'gd-badge-warn' : 'gd-badge-ok'"
+                  >
+                    {{ siteWorkers(s.user, s.id)!.running }}/{{ siteWorkers(s.user, s.id)!.processes }}
+                  </span>
+                </template>
+                <span v-else class="gd-muted">—</span>
               </td>
               <td class="gd-hide-sm gd-muted"><RelativeTime :ts="s.updated_at" /></td>
             </tr>
@@ -359,6 +397,29 @@ watch(d, () => {
             </FormField>
             <FormField id="gd-npm-path" label="npm binary" optional :error="errors.npm_path" hint="Leave empty to use the npm next to the Node.js binary.">
               <input id="gd-npm-path" v-model="form.npm_path" type="text" class="gd-code" :placeholder="form.node_path ? 'next to Node.js' : 'from PATH'" autocomplete="off" spellcheck="false" />
+            </FormField>
+          </div>
+          <h3 style="margin-top: 12px">Queue workers</h3>
+          <p class="gd-hint" style="margin-top: 0">
+            Users can add <code>php artisan queue:work</code> groups to their sites, and the plugin has them run as the user under the
+            process manager chosen here. <strong>Off</strong> leaves workers to the users, for example with their own Supervisor
+            configuration. Switching stops the plugin's workers under the old one and starts them under the new one.
+          </p>
+          <div class="gd-grid">
+            <FormField id="gd-workers-backend" label="Run queue workers with" :error="errors.workers_backend" :hint="workerBackendInfo?.problem ?? undefined">
+              <select id="gd-workers-backend" v-model="form.workers_backend">
+                <option v-for="b in d.worker_backends" :key="b.key" :value="b.key" :disabled="b.problem !== null && b.key !== d.settings.workers_backend">
+                  {{ b.label }}{{ b.problem !== null ? ' (not available)' : '' }}
+                </option>
+              </select>
+            </FormField>
+            <FormField
+              id="gd-max-workers"
+              label="Worker processes per user"
+              :error="errors.max_worker_processes"
+              hint="0–64, for all of a user's sites together. Each process keeps the application in memory (often 50–150 MB)."
+            >
+              <input id="gd-max-workers" v-model.number="form.max_worker_processes" type="number" min="0" max="64" />
             </FormField>
           </div>
           <label class="gd-check">
