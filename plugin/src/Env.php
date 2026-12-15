@@ -93,6 +93,41 @@ final class Env
         return $this->testOverride('GIT_DEPLOY_PHP_DIR_GLOB') ?? '/usr/local/php[0-9]*';
     }
 
+    /** Where the systemd backend writes queue worker units. */
+    public function systemdUnitDir(): string
+    {
+        return $this->testOverride('GIT_DEPLOY_SYSTEMD_DIR') ?? '/etc/systemd/system';
+    }
+
+    /**
+     * Supervisor's include directory and the extension its main config includes:
+     * /etc/supervisor/conf.d/*.conf (Debian, Ubuntu) or /etc/supervisord.d/*.ini (RHEL, Alma).
+     *
+     * @return array{0:string,1:string}|null
+     */
+    public function supervisorIncludeDir(): ?array
+    {
+        $override = $this->testOverride('GIT_DEPLOY_SUPERVISOR_DIR');
+        if ($override !== null) {
+            return [rtrim($override, '/'), '.conf'];
+        }
+        foreach (['/etc/supervisor/conf.d' => '.conf', '/etc/supervisord.d' => '.ini'] as $dir => $ext) {
+            if (is_dir($dir)) {
+                return [$dir, $ext];
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Test mode: systemctl and supervisorctl are not run; the commands are appended to this
+     * file instead (WorkerBackend::ctl()).
+     */
+    public function workersCtlLog(): ?string
+    {
+        return $this->testOverride('GIT_DEPLOY_WORKERS_CTL_LOG');
+    }
+
     /** GIT_DEPLOY_* variables to pass on to child processes while testing. */
     public function testVars(): array
     {

@@ -1,4 +1,4 @@
-import type { DeployStatus, Environment, HistoryEntry } from '../api/types'
+import type { DeployStatus, Environment, HistoryEntry, WorkerState } from '../api/types'
 
 /** "just now", "12s ago", "5 min ago", "3 h ago", "2 d ago"; `ts` and `now` in unix seconds. */
 export function ago(ts: number | null | undefined, now: number): string {
@@ -110,4 +110,32 @@ export function capitalize(s: string | null | undefined): string {
 
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`
+}
+
+/** Badge of a queue worker group: its state, with running/total processes when it runs. */
+export function workerStateInfo(state: WorkerState, running: number, processes: number): { label: string; tone: Tone; live: boolean } {
+  switch (state) {
+    case 'running':
+      return { label: `Running ${running}/${processes}`, tone: 'ok', live: false }
+    case 'starting':
+      return { label: 'Starting…', tone: 'run', live: true }
+    case 'restarting':
+      return { label: `Restarting (${running}/${processes} running)`, tone: 'warn', live: true }
+    case 'stopping':
+      return { label: 'Stopping…', tone: 'run', live: true }
+    case 'failed':
+      return { label: `Failed (${running}/${processes} running)`, tone: 'err', live: false }
+    case 'stopped':
+      return { label: `Stopped (${running}/${processes} running)`, tone: 'warn', live: false }
+    case 'pending':
+      return { label: 'Applying…', tone: 'run', live: true }
+    case 'not_started':
+      return { label: 'Not started', tone: 'warn', live: false }
+    case 'disabled':
+      return { label: 'Off', tone: 'muted', live: false }
+    case 'off':
+      return { label: 'Off on this server', tone: 'muted', live: false }
+    default:
+      return { label: 'Unknown', tone: 'muted', live: false }
+  }
 }

@@ -83,18 +83,20 @@ chmod 755 "$PLUGIN_DIR"/user/* "$PLUGIN_DIR"/admin/* "$PLUGIN_DIR"/scripts/*.sh
 #   data/             admin 0755  admin pages write settings.json here
 #   data/access/      admin 0711  per-user allow/deny files (0644), not listable
 #   data/status/      admin 0750  written by root, read by the admin page
-#   data/run/         root  0700  locks
+#   data/run/         root  0700  locks, the queue worker registry
+#   data/workers/     root  0711  queue worker status per user (root:<user's group> 0640)
 # The admin account can write here, so never follow a symbolic link as root.
-for p in "$DATA_DIR" "$DATA_DIR/access" "$DATA_DIR/status" "$DATA_DIR/run" "$DATA_DIR/settings.json" "$DATA_DIR/.admin-secret"; do
+for p in "$DATA_DIR" "$DATA_DIR/access" "$DATA_DIR/status" "$DATA_DIR/run" "$DATA_DIR/workers" "$DATA_DIR/settings.json" "$DATA_DIR/.admin-secret"; do
     [ ! -L "$p" ] || fail "$p is a symbolic link. Remove it and run install.sh again."
 done
-mkdir -p "$DATA_DIR/access" "$DATA_DIR/status" "$DATA_DIR/run"
+mkdir -p "$DATA_DIR/access" "$DATA_DIR/status" "$DATA_DIR/run" "$DATA_DIR/workers"
 chown "$OWNER:$OWNER_GROUP" "$DATA_DIR" "$DATA_DIR/access" "$DATA_DIR/status"
 chmod 755 "$DATA_DIR"
 chmod 711 "$DATA_DIR/access"
 chmod 750 "$DATA_DIR/status"
-chown root:root "$DATA_DIR/run"
+chown root:root "$DATA_DIR/run" "$DATA_DIR/workers"
 chmod 700 "$DATA_DIR/run"
+chmod 711 "$DATA_DIR/workers"
 if [ ! -f "$DATA_DIR/settings.json" ]; then
     "$PHP" -c "$INI" -r 'require "'"$PLUGIN_DIR"'/src/bootstrap.php"; GitDeploy\Settings::save(GitDeploy\Env::detect(), GitDeploy\Settings::DEFAULTS);'
 fi

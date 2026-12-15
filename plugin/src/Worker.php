@@ -58,7 +58,7 @@ final class Worker
                 return 0;
             }
 
-            [$code, $stdout, $stderr] = Proc::capture($this->command($pw), '/', null);
+            [$code, $stdout, $stderr] = Proc::capture(self::runnerCommand($this->env, $pw, [], self::MAX_RUNTIME_MINUTES . 'm'), '/', null);
             $result = $this->parseResult($stdout);
             $status = [
                 'user' => $user,
@@ -73,6 +73,10 @@ final class Worker
             } elseif ($settings->get('reload_fpm')) {
                 $status['fpm'] = $this->reloadFpm($result['activated'] ?? []);
             }
+            if ($result !== null && ($result['activated'] ?? []) !== [] && $settings->get('workers_backend') !== 'off') {
+                // A first release lets queue workers start that were waiting for one.
+                QueueWorkers::markDirty($this->env, $user);
+            }
             self::writeStatus($this->env, $user, $status);
             return 0;
         } finally {
@@ -81,21 +85,25 @@ final class Worker
         }
     }
 
-    /** @return list<string> */
-    private function command(array $pw): array
+    /**
+     * bin/runner.php with $args, as the user (runuser) with a clean environment, ended after
+     * $timeout (a timeout(1) duration).
+     *
+     * @return list<string>
+     */
+    public static function runnerCommand(Env $env, array $pw, array $args, string $timeout): array
     {
-        $php = $this->env->phpCli();
-        $runner = [$php, '-c', $this->env->phpIni(), $this->env->pluginDir . '/bin/runner.php'];
-        $timeout = ['timeout', '--kill-after=60', self::MAX_RUNTIME_MINUTES . 'm'];
+        $runner = [$env->phpCli(), '-c', $env->phpIni(), $env->pluginDir . '/bin/runner.php', ...$args];
+        $limit = ['timeout', '--kill-after=60', $timeout];
 
-        if ($this->env->testMode && (int) $pw['uid'] === posix_geteuid()) {
-            return array_merge($timeout, $runner);
+        if ($env->testMode && (int) $pw['uid'] === posix_geteuid()) {
+            return array_merge($limit, $runner);
         }
         $runuser = Proc::which(['/usr/sbin/runuser', '/sbin/runuser', '/usr/bin/runuser']);
         if ($runuser === null) {
             throw new \RuntimeException('runuser not found');
         }
-        $env = [
+        $vars = [
             '/usr/bin/env', '-i',
             'HOME=' . $pw['dir'],
             'USER=' . $pw['name'],
@@ -103,7 +111,7 @@ final class Worker
             'PATH=/usr/local/bin:/usr/bin:/bin',
             'LANG=C.UTF-8',
         ];
-        return array_merge($timeout, [$runuser, '-u', (string) $pw['name'], '--'], $env, $runner);
+        return array_merge($limit, [$runuser, '-u', (string) $pw['name'], '--'], $vars, $runner);
     }
 
     private function parseResult(string $stdout): ?array

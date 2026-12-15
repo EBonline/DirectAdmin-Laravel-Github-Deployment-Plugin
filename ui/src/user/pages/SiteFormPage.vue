@@ -2,7 +2,7 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ApiError, toApiError } from '../../api/client'
-import type { Environment, Message, RepoCheck, SiteFormData } from '../../api/types'
+import type { Environment, Message, RepoCheck, SiteFormData, WorkerGroup } from '../../api/types'
 import Alert from '../../components/Alert.vue'
 import AsyncButton from '../../components/AsyncButton.vue'
 import CodeEditor from '../../components/CodeEditor.vue'
@@ -11,12 +11,24 @@ import FormField from '../../components/FormField.vue'
 import Icon from '../../components/Icon.vue'
 import PageHeader from '../../components/PageHeader.vue'
 import Skeleton from '../../components/Skeleton.vue'
+import ToggleSwitch from '../../components/ToggleSwitch.vue'
 import { confirm } from '../../composables/confirm'
 import { useResource, useTask } from '../../composables/resource'
 import { toasts } from '../../composables/toasts'
 import { useSaveShortcut, useUnsavedGuard } from '../../composables/unsaved'
 import { api } from '../../services'
-import { defaultBase, domainOwner, isBranch, isHostname, isSharedDirName, isToken, normalizeRepo, RESERVED_NAMES } from '../../utils/validate'
+import {
+  defaultBase,
+  domainOwner,
+  isBranch,
+  isHostname,
+  isSharedDirName,
+  isToken,
+  normalizeRepo,
+  RESERVED_NAMES,
+  splitQueues,
+  workerGroupErrors,
+} from '../../utils/validate'
 
 const route = useRoute()
 const router = useRouter()
@@ -46,6 +58,7 @@ const form = reactive({
   script: '',
   site_token: '',
   clear_site_token: false,
+  workers: [] as WorkerGroup[],
 })
 const errors = reactive<Record<string, string>>({})
 const snapshot = ref<string | null>(null)
@@ -72,6 +85,7 @@ watch(meta, (m) => {
     script: s.script ?? m.default_script,
     site_token: '',
     clear_site_token: false,
+    workers: (s.workers ?? []).map((g) => ({ ...g })),
   })
   snapshot.value = JSON.stringify(form)
 })
@@ -240,8 +254,99 @@ const CHECKED = ['hostname', 'repo', 'branch', 'shared_dir', 'keep_releases', 's
 
 function validateAll(): boolean {
   CHECKED.forEach(check)
+  checkWorkers()
   return Object.keys(errors).length === 0
 }
+
+// ---------------------------------------------------------- queue workers
+
+const workersShown = computed(() => !!meta.value && (meta.value.workers.backend !== 'off' || form.workers.length > 0))
+/** Processes of this site's enabled groups. */
+const workerProcesses = computed(() => form.workers.reduce((n, g) => n + (g.enabled ? Number(g.processes) || 0 : 0), 0))
+const workersLeft = computed(() => (meta.value ? meta.value.workers.max_processes - meta.value.workers.used_elsewhere : 0))
+
+/** Errors of the worker groups: keys like workers.0.queues (as the server returns them), and workers. */
+function checkWorkers(): void {
+  for (const key of Object.keys(errors)) {
+    if (key === 'workers' || key.startsWith('workers.')) {
+      delete errors[key]
+    }
+  }
+  const m = meta.value
+  if (!m || m.workers.backend === 'off') {
+    return
+  }
+  const names = new Set<string>()
+  form.workers.forEach((g, i) => {
+    const groupErrors = workerGroupErrors(g, m.workers.limits)
+    const name = g.name.trim().toLowerCase()
+    if (!groupErrors.name && names.has(name)) {
+      groupErrors.name = 'Another group of this site has this name.'
+    }
+    names.add(name)
+    for (const [field, msg] of Object.entries(groupErrors)) {
+      errors[`workers.${i}.${field}`] = msg
+    }
+  })
+  if (workerProcesses.value > 0 && workerProcesses.value > workersLeft.value) {
+    const { max_processes: max, used_elsewhere: used } = m.workers
+    errors.workers =
+      max === 0
+        ? 'Your server administrator does not allow queue workers for your account.'
+        : `Your account may run ${max} worker processes in all${used > 0 ? `, and your other sites use ${used}` : ''}.`
+  }
+}
+
+// Re-check while the user fixes a group, once there are worker errors to clear.
+watch(
+  () => JSON.stringify(form.workers),
+  () => {
+    if (Object.keys(errors).some((k) => k === 'workers' || k.startsWith('workers.'))) {
+      checkWorkers()
+    }
+  },
+)
+
+function addWorkerGroup(): void {
+  const m = meta.value
+  if (!m) {
+    return
+  }
+  const used = new Set(form.workers.map((g) => g.name))
+  let name = 'default'
+  for (let n = 2; used.has(name); n++) {
+    name = `worker-${n}`
+  }
+  form.workers.push({ ...m.workers.defaults, name, processes: Math.max(1, Math.min(m.workers.defaults.processes, workersLeft.value - workerProcesses.value)) })
+}
+
+function removeWorkerGroup(i: number): void {
+  form.workers.splice(i, 1)
+  checkWorkers()
+}
+
+/** What the group runs, for the preview under it. */
+function workerCommand(g: WorkerGroup): string {
+  const args = ['php artisan queue:work']
+  if (g.connection.trim() !== '') {
+    args.push(g.connection.trim())
+  }
+  const queues = splitQueues(g.queues)
+  if (queues.length) {
+    args.push(`--queue=${queues.join(',')}`)
+  }
+  args.push(`--tries=${g.tries}`, `--timeout=${g.timeout}`, `--sleep=${g.sleep}`, `--max-time=${g.max_time}`, `--memory=${g.memory}`, `--backoff=${g.backoff}`)
+  return args.join(' ')
+}
+
+const WORKER_ADVANCED: { key: 'tries' | 'timeout' | 'sleep' | 'max_time' | 'memory' | 'backoff'; label: string; hint: string }[] = [
+  { key: 'tries', label: 'Tries', hint: 'Attempts per job before it fails; 0 = unlimited.' },
+  { key: 'timeout', label: 'Timeout (seconds)', hint: 'A job running longer is killed; 0 = no limit. Keep it below retry_after in config/queue.php.' },
+  { key: 'sleep', label: 'Sleep (seconds)', hint: 'Wait when the queue is empty.' },
+  { key: 'max_time', label: 'Restart after (seconds)', hint: 'The worker restarts after this long, which frees memory; 0 = never.' },
+  { key: 'memory', label: 'Memory limit (MB)', hint: 'The worker restarts when it uses more.' },
+  { key: 'backoff', label: 'Backoff (seconds)', hint: 'Wait before retrying a failed job.' },
+]
 
 async function focusFirstError(): Promise<void> {
   await nextTick()
@@ -334,9 +439,12 @@ const save = useTask(async () => {
     throw new ApiError('validation', 'Please correct the highlighted fields.')
   }
   try {
+    // Worker groups are sent only while workers are on, so turning them off keeps what is saved.
+    const { workers, ...fields } = form
     const res = await api().post<{ site: { id: string }; created: boolean; message: string }>('save_site', {
       site: siteId,
-      ...form,
+      ...fields,
+      ...(meta.value?.workers.backend !== 'off' ? { workers: workers.map((g) => ({ ...g, name: g.name.trim().toLowerCase() })) } : {}),
       hostname: host.value,
       repo: normalizedRepo.value ?? form.repo,
       site_token: form.site_token.trim(),
@@ -594,6 +702,87 @@ const back = computed(() => (siteId ? { to: { name: 'site', query: { site: siteI
           <input id="gd-keep" v-model.number="form.keep_releases" type="number" min="1" :max="meta.max_keep" @blur="check('keep_releases')" />
         </FormField>
       </div>
+    </section>
+
+    <section v-if="workersShown" class="gd-card">
+      <div class="gd-card-head">
+        <h2>Queue workers</h2>
+        <button
+          v-if="meta.workers.backend !== 'off'"
+          type="button"
+          class="gd-link"
+          :disabled="form.workers.length >= meta.workers.max_groups"
+          @click="addWorkerGroup"
+        >
+          <Icon name="plus" />Add a worker group
+        </button>
+      </div>
+      <Alert v-if="meta.workers.backend === 'off'" tone="info">
+        Your server administrator has turned queue workers off. The groups below are kept, but no workers run.
+      </Alert>
+      <p v-else class="gd-hint" style="margin-top: 0">
+        Each group runs <code>php artisan queue:work</code> in the live release as your account, and the server keeps it running. After
+        a deployment, <code>$RESTART_QUEUES()</code> in the deploy script makes them restart on the new code. Your account may run
+        {{ meta.workers.max_processes }} worker processes<template v-if="meta.workers.used_elsewhere">, of which your other sites use
+        {{ meta.workers.used_elsewhere }}</template>.
+      </p>
+      <Alert v-if="errors.workers" tone="err">{{ errors.workers }}</Alert>
+      <p v-if="form.workers.length === 0" class="gd-muted">
+        No queue workers. Add a group if the application dispatches jobs to a queue (not needed with <code>QUEUE_CONNECTION=sync</code>).
+      </p>
+      <fieldset
+        v-for="(g, i) in form.workers"
+        :key="i"
+        class="gd-worker"
+        :aria-label="`Worker group ${g.name.trim() || i + 1}`"
+        :disabled="meta.workers.backend === 'off'"
+      >
+        <div class="gd-card-head">
+          <h3 class="gd-worker-title">{{ g.name.trim() || 'New group' }}</h3>
+          <div class="gd-worker-tools">
+            <ToggleSwitch v-model="g.enabled" :label="`Run the ${g.name || 'new'} workers`" on-text="On" off-text="Off" />
+            <button type="button" class="gd-link" @click="removeWorkerGroup(i)"><Icon name="trash" />Remove</button>
+          </div>
+        </div>
+        <div class="gd-grid">
+          <FormField :id="`gd-w${i}-name`" label="Name" :error="errors[`workers.${i}.name`]" hint="Names the group and its log.">
+            <input :id="`gd-w${i}-name`" v-model="g.name" type="text" autocomplete="off" spellcheck="false" />
+          </FormField>
+          <FormField
+            :id="`gd-w${i}-processes`"
+            label="Processes"
+            :error="errors[`workers.${i}.processes`]"
+            hint="Workers that take jobs at the same time."
+          >
+            <input :id="`gd-w${i}-processes`" v-model.number="g.processes" type="number" min="1" :max="meta.workers.limits.processes.max" />
+          </FormField>
+        </div>
+        <div class="gd-grid">
+          <FormField :id="`gd-w${i}-connection`" label="Connection" optional :error="errors[`workers.${i}.connection`]">
+            <input :id="`gd-w${i}-connection`" v-model="g.connection" type="text" placeholder="QUEUE_CONNECTION" autocomplete="off" spellcheck="false" />
+            <template #hint>A connection in <code>config/queue.php</code>, such as <code>redis</code>. Empty: the default.</template>
+          </FormField>
+          <FormField :id="`gd-w${i}-queues`" label="Queues" optional :error="errors[`workers.${i}.queues`]">
+            <input :id="`gd-w${i}-queues`" v-model="g.queues" type="text" placeholder="default" autocomplete="off" spellcheck="false" />
+            <template #hint>Comma-separated, highest priority first, such as <code>high,default</code>. Empty: the default queue.</template>
+          </FormField>
+        </div>
+        <details class="gd-details">
+          <summary>Tries, timeout and restarts</summary>
+          <div class="gd-grid">
+            <FormField v-for="f in WORKER_ADVANCED" :id="`gd-w${i}-${f.key}`" :key="f.key" :label="f.label" :hint="f.hint" :error="errors[`workers.${i}.${f.key}`]">
+              <input
+                :id="`gd-w${i}-${f.key}`"
+                v-model.number="g[f.key]"
+                type="number"
+                :min="meta.workers.limits[f.key].min"
+                :max="meta.workers.limits[f.key].max"
+              />
+            </FormField>
+          </div>
+        </details>
+        <p class="gd-hint"><code>{{ workerCommand(g) }}</code></p>
+      </fieldset>
     </section>
 
     <section class="gd-card">

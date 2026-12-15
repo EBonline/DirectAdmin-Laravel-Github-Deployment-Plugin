@@ -137,6 +137,57 @@ final class SiteForm
         return [$site, $errors];
     }
 
+    /**
+     * Queue worker groups from the form, as a JSON list (posted outside the form fields, which
+     * are plain strings). Errors use keys like workers.0.queues; `workers` for the whole list.
+     *
+     * @return array<string,string> errors
+     */
+    public function workers(Site $site, mixed $raw): array
+    {
+        $errors = [];
+        $groups = [];
+        $names = [];
+        $list = is_array($raw) ? array_values($raw) : [];
+        if (count($list) > WorkerGroup::MAX_PER_SITE) {
+            $errors['workers'] = 'At most ' . WorkerGroup::MAX_PER_SITE . ' worker groups per site.';
+        }
+        foreach (array_slice($list, 0, WorkerGroup::MAX_PER_SITE) as $i => $item) {
+            [$g, $groupErrors] = WorkerGroup::validate($item);
+            if (!isset($groupErrors['name']) && isset($names[$g['name']])) {
+                $groupErrors['name'] = 'Another group of this site has this name.';
+            }
+            $names[$g['name']] = true;
+            foreach ($groupErrors as $field => $message) {
+                $errors["workers.{$i}.{$field}"] = $message;
+            }
+            $groups[] = $g;
+        }
+        $site->workers = $groups;
+
+        $max = $this->settings->int('max_worker_processes');
+        $used = $this->workerProcessesElsewhere($site->id);
+        $mine = WorkerGroup::processes($groups);
+        if (!isset($errors['workers']) && $mine > 0 && $used + $mine > $max) {
+            $errors['workers'] = $max === 0
+                ? 'The administrator does not allow queue workers for your account.'
+                : "Your account may run {$max} worker processes in all" . ($used > 0 ? ", and your other sites use {$used}" : '') . '.';
+        }
+        return $errors;
+    }
+
+    /** Worker processes of the user's enabled groups on other sites than $siteId. */
+    public function workerProcessesElsewhere(string $siteId): int
+    {
+        $n = 0;
+        foreach ($this->sites->all() as $other) {
+            if ($other->id !== $siteId) {
+                $n += WorkerGroup::processes($other->workers);
+            }
+        }
+        return $n;
+    }
+
     private function basePath(string $input, string $host, array $domains, Site $site, ?string $selfId, array &$errors): string
     {
         $home = rtrim($this->ud->home, '/');

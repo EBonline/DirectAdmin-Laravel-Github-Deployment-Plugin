@@ -12,13 +12,18 @@
          ├─ reads the runner's JSON summary from stdout
          ├─ systemctl reload php-fpmXY            (optional, for activated sites)
          └─ data/status/<user>.json               (admin overview)
+     └─ QueueWorkers                  queue workers, when the admin turned them on:
+         ├─ runuser -u <user> -- bin/runner.php --workers   ← the sites' worker settings, as the user
+         ├─ systemd units or Supervisor programs, checked value by value (lgd-*)
+         ├─ stops the workers of users who lost access, were suspended or removed a site
+         └─ data/workers/<user>.json, data/status/_workers.json   (site page, admin overview)
 
 bin/runner.php (as the user), per site:
   queued manual action? → run it
   poll interval passed? → ask GitHub (conditional request, ETag) → new target? → deploy
 ```
 
-Root never runs user code and never reads files the user controls. It only checks whether `~/.laravel-github-deploy/sites.json` exists, starts `runuser`, parses the runner's stdout, and reloads PHP-FPM versions taken from an allow-list.
+Root never runs user code and never reads files the user controls. It only checks whether `~/.laravel-github-deploy/sites.json` exists (and, for queue workers, when it changed), starts `runuser`, parses the runner's stdout, reloads PHP-FPM versions taken from an allow-list, and writes systemd units or Supervisor programs whose workers run as the user. See [Queue workers](queue-workers.md).
 
 [Artisan commands](artisan.md) do not go through cron: the user API starts them directly, as the user.
 
