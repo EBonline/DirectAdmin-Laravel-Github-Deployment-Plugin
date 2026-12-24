@@ -70,4 +70,20 @@ final class Validate
     {
         return preg_match('/^[A-Za-z0-9_]{20,255}$/', $token) === 1;
     }
+
+    /** A Slack incoming webhook. Only Slack's own host, so the plugin cannot be made to post elsewhere. */
+    public static function slackWebhook(string $url): bool
+    {
+        return preg_match('~^https://hooks\.slack\.com/services/[A-Za-z0-9]{1,50}/[A-Za-z0-9]{1,50}/[A-Za-z0-9]{1,100}$~D', $url) === 1;
+    }
+
+    /** DirectAdmin's address as http(s)://host[:port], normalised; null if it is anything else. */
+    public static function panelUrl(string $input): ?string
+    {
+        $url = strtolower(rtrim(trim($input), '/'));
+        if (preg_match('~^https?://(?:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?|\[[0-9a-f:.]{2,45}\])(?::([0-9]{1,5}))?$~D', $url, $m) !== 1) {
+            return null;
+        }
+        return isset($m[1]) && ((int) $m[1] < 1 || (int) $m[1] > 65535) ? null : $url;
+    }
 }

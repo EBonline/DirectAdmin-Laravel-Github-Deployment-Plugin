@@ -7,6 +7,7 @@ declare(strict_types=1);
 //   $GD_FAKE_REMOTES/<owner>/<repo>.git   bare repositories
 //   $GD_FAKE_DIR/releases.json            [{tag_name, name, draft, prerelease}, …] oldest first
 //   $GD_FAKE_DIR/requests.log             one line per request (status + If-None-Match)
+//   $GD_FAKE_DIR/slack.log               one JSON line per Slack message (POST /slack/services/…)
 // /compare/BASE...HEAD is answered from the bare repository (identical/behind/ahead/diverged).
 
 $fake = (string) getenv('GD_FAKE_DIR');
@@ -36,6 +37,14 @@ function respond(int $status, mixed $data): never
     exit;
 }
 
+// Slack: records each message; the last part of the webhook "Gone" is answered like a deleted webhook.
+if (str_starts_with($path, '/slack/services/')) {
+    file_put_contents($fake . '/slack.log', json_encode(['path' => substr($path, 6), 'body' => json_decode((string) file_get_contents('php://input'), true)], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n", FILE_APPEND);
+    $gone = str_ends_with($path, '/Gone');
+    http_response_code($gone ? 404 : 200);
+    echo $gone ? 'no_service' : 'ok';
+    exit;
+}
 if (!str_starts_with($headers['authorization'] ?? '', 'Bearer test_token')) {
     respond(401, ['message' => 'Bad credentials']);
 }

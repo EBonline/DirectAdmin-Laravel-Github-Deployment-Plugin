@@ -53,6 +53,13 @@ export function isToken(token: string): boolean {
   return /^[A-Za-z0-9_]{20,255}$/.test(token)
 }
 
+/** A Slack incoming webhook URL. */
+export function isSlackWebhook(url: string): boolean {
+  return /^https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9]{1,50}\/[A-Za-z0-9]{1,50}\/[A-Za-z0-9]{1,100}$/.test(url)
+}
+
+export const BAD_SLACK_WEBHOOK = 'Use an incoming webhook URL from Slack, such as https://hooks.slack.com/services/T…/B…/….'
+
 /** The domain that owns `host` (exact match or longest parent), if any. */
 export function domainOwner(host: string, domains: string[]): string | null {
   if (domains.includes(host)) {

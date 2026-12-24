@@ -162,6 +162,14 @@ function repoUrl(repo: string): string {
       <strong>The last GitHub check failed:</strong> {{ d.poll_error }}
       <div class="gd-small">Checked <RelativeTime :ts="d.last_poll" />. If the token expired, replace it in <RouterLink :to="{ name: 'settings' }">Settings</RouterLink>.</div>
     </Alert>
+    <Alert v-if="d.slack_error" tone="warn">
+      <strong>The last Slack message was not delivered:</strong> {{ d.slack_error.message }}
+      <div class="gd-small">
+        <RelativeTime :ts="d.slack_error.at" />. The deployment itself is not affected. Check the webhook in
+        <RouterLink :to="{ name: 'edit', query: { site: id } }">Site settings</RouterLink> or
+        <RouterLink :to="{ name: 'settings' }">Settings</RouterLink>.
+      </div>
+    </Alert>
     <Alert v-if="d.update_available && !auto && !busy && d.remote" tone="warn">
       New {{ kind }} available: <code>{{ d.remote.label }}</code> {{ trim(d.remote.message, 80) }}.
       Automatic deployments are paused for this site.

@@ -172,7 +172,7 @@ final class Deployer
         @unlink($marker);
         @unlink($scriptFile);
 
-        $this->finishEntry($site->id, $deployId, [
+        $this->finishEntry($site, $deployId, [
             'status' => $status,
             'activated' => $activated,
             'error' => $error,
@@ -229,7 +229,7 @@ final class Deployer
             $log->line('ERROR: ' . $e->getMessage());
         }
         $log->close();
-        $this->pushEntry($site->id, $entry);
+        $this->pushEntry($site, $entry);
         return ['status' => $entry['status'], 'activated' => $entry['activated'], 'release' => $releaseId, 'error' => $entry['error']];
     }
 
@@ -241,7 +241,7 @@ final class Deployer
         $log = new DeployLog($this->ud->logFile($site->id, $id));
         $log->line('ERROR: ' . $error);
         $log->close();
-        $this->pushEntry($site->id, [
+        $this->pushEntry($site, [
             'id' => $id,
             'type' => 'deploy',
             'release' => null,
@@ -365,21 +365,29 @@ final class Deployer
         });
     }
 
-    private function finishEntry(string $siteId, string $id, array $fields): void
+    private function finishEntry(Site $site, string $id, array $fields): void
     {
-        $this->patchEntry($siteId, $id, $fields);
-        State::update($this->ud, $siteId, function (array $s) use ($siteId): array {
+        $this->patchEntry($site->id, $id, $fields);
+        $state = State::update($this->ud, $site->id, function (array $s) use ($site): array {
             $s['running'] = null;
-            return $this->prune($siteId, $s);
+            return $this->prune($site->id, $s);
         });
+        foreach ($state['history'] as $h) {
+            if (($h['id'] ?? null) === $id) {
+                (new Slack($this->env, $this->ud))->notify($site, $h);
+                break;
+            }
+        }
     }
 
-    private function pushEntry(string $siteId, array $entry): void
+    /** Add an entry that is already finished. */
+    private function pushEntry(Site $site, array $entry): void
     {
-        State::update($this->ud, $siteId, function (array $s) use ($siteId, $entry): array {
+        State::update($this->ud, $site->id, function (array $s) use ($site, $entry): array {
             array_unshift($s['history'], $entry);
-            return $this->prune($siteId, $s);
+            return $this->prune($site->id, $s);
         });
+        (new Slack($this->env, $this->ud))->notify($site, $entry);
     }
 
     /** Cap history and delete the logs of dropped entries. */

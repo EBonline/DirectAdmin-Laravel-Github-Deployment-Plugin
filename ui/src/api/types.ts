@@ -4,6 +4,8 @@
 /** testing follows a branch, staging follows pre-releases, production follows releases (Site::ENVIRONMENTS). */
 export type Environment = 'testing' | 'staging' | 'production'
 
+export type SlackNotify = 'all' | 'failures' | 'off'
+
 export type DeployStatus = 'success' | 'running' | 'queued' | 'failed' | 'failed_after_activation'
 
 export interface Blocked {
@@ -41,6 +43,8 @@ export interface Site {
   keep_releases: number
   script?: string
   created_at: number
+  /** Which deployment results go to Slack (Site::SLACK_NOTIFY). */
+  slack_notify: SlackNotify
   /** Queue worker groups, run by the administrator's process manager (WorkerGroup). */
   workers: WorkerGroup[]
   source_label: string
@@ -182,6 +186,8 @@ export interface SiteDetail extends SiteStatus {
   env_shared: boolean
   env_exists: boolean
   has_token: boolean
+  /** The last message to the site's current Slack webhook failed. */
+  slack_error: { message: string; at: number } | null
   docroot_rule: DocrootRule | null
   /** Null when the administrator has turned workers off and the site has none. */
   workers: WorkersStatus | null
@@ -218,6 +224,9 @@ export interface SiteFormData {
   shared_dir_locked: boolean
   site_token: string | null
   has_default_token: boolean
+  /** The site's own Slack webhook, masked. */
+  slack_webhook: string | null
+  has_default_slack: boolean
   home: string
   default_script: string
   /** The saved script is an earlier default, unchanged (it lacks the Node.js check). */
@@ -362,7 +371,14 @@ export interface CommandLogChunk extends TailChunk {
   running: boolean
 }
 
+/** The global Slack webhook (masked) and the DirectAdmin address its messages link to. */
+export interface SlackSettings {
+  webhook: string | null
+  panel_url: string | null
+}
+
 export interface UserSettings {
+  slack: SlackSettings
   token: string | null
   has_token: boolean
   server: { poll_interval: number; deploy_timeout: number; max_keep_releases: number }

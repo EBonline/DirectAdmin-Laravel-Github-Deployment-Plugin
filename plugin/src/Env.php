@@ -56,6 +56,12 @@ final class Env
         return rtrim($this->testOverride('GIT_DEPLOY_API_BASE') ?? 'https://api.github.com', '/');
     }
 
+    /** Where Slack webhooks are posted: Slack itself, or a fake while testing. */
+    public function slackBase(): string
+    {
+        return rtrim($this->testOverride('GIT_DEPLOY_SLACK_BASE') ?? Slack::WEBHOOK_HOST, '/');
+    }
+
     /** URL the mirror is fetched from. */
     public function cloneUrl(string $repo): string
     {

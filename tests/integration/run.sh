@@ -74,6 +74,7 @@ export GIT_DEPLOY_TEST_MODE=1
 export GIT_DEPLOY_HOME=$HOME_DIR
 export GIT_DEPLOY_PLUGIN_DATA=$T/plugin-data
 export GIT_DEPLOY_API_BASE=http://127.0.0.1:$PORT
+export GIT_DEPLOY_SLACK_BASE=http://127.0.0.1:$PORT/slack
 export GIT_DEPLOY_CLONE_BASE=file://$T/remotes
 export GIT_DEPLOY_PHP_BIN=$PHP
 export GIT_DEPLOY_COMPOSER=$T/bin/composer
@@ -461,15 +462,83 @@ assert_eq "$(json "$DATA/sites.json" sites.test-example-test.auto_deploy)" false
 OUT=$(QUERY_STRING=action=set_auto POST= REQUEST_METHOD=POST USERNAME=$ME "$PHP" -c "$PLUGIN/php.ini" "$PLUGIN/app/user.php" api)
 assert_contains "$OUT" '"code":"no_post_data"' "a POST without data is explained, not mistaken for an expired session"
 assert_contains "$(api set_auto)" '"code":"no_post_data"' "writes are refused over GET"
+section "Slack notifications"
+SLACKLOG=$T/fake/slack.log
+slackcount() { [ -f "$SLACKLOG" ] && wc -l < "$SLACKLOG" | tr -d ' ' || echo 0; }
+slacklast() { tail -n 1 "$SLACKLOG"; }
+queue() { echo "$1" > "$DATA/queue/test-example-test.json"; runner --site=test-example-test >/dev/null; }
+assert_eq "$(slackcount)" 0 "nothing was sent to Slack without a webhook"
+OUT=$(api save_slack "" '{"webhook":"https://evil.test/services/T1/B1/abc","panel_url":"https://da.test:2222/x"}')
+assert_contains "$OUT" '"webhook":"Use an incoming webhook URL' "webhooks on other hosts are refused"
+assert_contains "$OUT" '"panel_url":"Use only the address' "a DirectAdmin address with a path is refused"
+assert_contains "$(api test_slack "" '{}')" "Save a Slack webhook first" "no test message without a webhook"
+OUT=$(api save_slack "" '{"webhook":"https://hooks.slack.com/services/T1/B1/globalSecret","panel_url":"https://DA.test:2222/"}')
+assert_contains "$OUT" '"webhook":"https://hooks.slack.com/services/…cret","panel_url":"https://da.test:2222"' "the webhook is saved and returned masked"
+assert_eq "$(json "$DATA/credentials.json" default)" test_token_0123456789abcdef "the GitHub token is kept"
+api save_token "" '{"token":"test_token_0123456789abcdef"}' >/dev/null
+assert_eq "$(json "$DATA/credentials.json" slack.default)" https://hooks.slack.com/services/T1/B1/globalSecret "saving a GitHub token keeps the webhook"
+assert_eq "$(stat -c %a "$DATA/credentials.json")" 600 "credentials.json is still private"
+assert_contains "$(api test_slack "" '{}')" "Test message sent" "a test message is sent"
+assert_contains "$(slacklast)" '"path":"/services/T1/B1/globalSecret"' "to the saved webhook"
+N=$(slackcount)
+queue '{"action":"deploy"}'
+assert_eq "$(slackcount)" "$((N + 1))" "a deployment sends one message"
+assert_contains "$(slacklast)" "was deployed to *test.example.test*" "that says it was deployed"
+assert_contains "$(slacklast)" "<https://da.test:2222/CMD_PLUGINS/plugin/log.html?site=test-example-test&amp;id=$(json "$TSTATE" history.0.id)|View log in DirectAdmin>" "and links to its log in DirectAdmin"
+queue "{\"action\":\"rollback\",\"release\":\"$(ls "$TB/releases" | sort | tail -n 2 | head -n 1)\"}"
+assert_contains "$(slacklast)" "was rolled back to" "a rollback is reported"
+queue '{"action":"rollback","release":"nope"}'
+assert_contains "$(slacklast)" "Rollback of *test.example.test* to nope failed" "a failed rollback is reported"
+json "$DATA/credentials.json" slack.sites --set '{"test-example-test":"https://hooks.slack.com/services/T1/B2/siteSecret"}'
+json "$DATA/sites.json" sites.test-example-test.slack_notify --set '"failures"'
+N=$(slackcount)
+queue '{"action":"deploy"}'
+assert_eq "$(json "$TSTATE" history.0.status)" success "a deployment succeeds"
+assert_eq "$(slackcount)" "$N" "and is not reported with Failures only"
+queue '{"action":"deploy_ref","ref":"0000000000"}'
+assert_eq "$(slackcount)" "$((N + 1))" "a failure is reported once"
+assert_contains "$(slacklast)" '"path":"/services/T1/B2/siteSecret"' "to the site's own webhook instead of the global one"
+assert_contains "$(slacklast)" "*Error:* Could not find commit 0000000000" "with the reason"
+json "$TSTATE" history.0.status --set '"running"'
+json "$TSTATE" running --set '{"id":"x","started_at":1}'
+runner --site=test-example-test >/dev/null
+assert_contains "$(slacklast)" "The deployment was interrupted." "an interrupted deployment is reported"
+json "$DATA/sites.json" sites.test-example-test.slack_notify --set '"all"'
+json "$DATA/credentials.json" slack.sites --set '{"test-example-test":"https://hooks.slack.com/services/T1/B2/Gone"}'
+queue '{"action":"deploy"}'
+assert_eq "$(json "$TSTATE" history.0.status)" success "a deleted webhook does not fail the deployment"
+OUT=$(api site "site=test-example-test")
+assert_contains "$(jget "$OUT" slack_error.message)" "Slack no longer accepts this webhook (404, no_service)" "the site page says why Slack failed"
+assert_not_contains "$OUT" "B2/Gone" "without showing the webhook"
+GIT_DEPLOY_SLACK_BASE=http://127.0.0.1:1 queue '{"action":"deploy"}'
+assert_eq "$(json "$TSTATE" history.0.status)" success "an unreachable Slack does not fail the deployment"
+assert_contains "$(json "$TSTATE" slack_error.message)" "Could not reach Slack" "and is remembered"
+json "$DATA/credentials.json" slack.sites --set '{}'
+assert_eq "$(jget "$(api site "site=test-example-test")" slack_error)" null "the error of a replaced webhook is not shown"
+N=$(slackcount)
+queue '{"action":"deploy"}'
+assert_eq "$(slackcount)" "$((N + 1))" "without its own webhook the site uses the global one again"
+assert_eq "$(json "$TSTATE" slack_error)" null "a delivered message clears the error"
+assert_contains "$(api remove_slack "" '{}')" "Slack webhook removed" "the webhook can be removed"
+
+section "User interface (JSON API), continued"
 mkdir -p "$HOME_DIR/domains/other.test"
 SCRIPT=$'$CREATE_RELEASE()\ncd $DEPLOY_RELEASE_DIRECTORY\necho "a & b < c" \'q\' %2B ü\n$ACTIVATE_RELEASE()\n'
-site_payload() { # hostname repo branch [script]
-    H="$1" R="$2" B="$3" S="${4:-}" "$PHP" -r 'echo json_encode(["site" => "", "hostname" => getenv("H"), "environment" => "testing", "repo" => getenv("R"), "branch" => getenv("B"), "auto_deploy" => true, "php" => "default", "web_dir" => "public", "shared_paths" => ".env", "keep_releases" => 4, "base_path" => "", "script" => getenv("S")]);'
+site_payload() { # hostname repo branch [script] [site id]
+    H="$1" R="$2" B="$3" S="${4:-}" I="${5:-}" "$PHP" -r 'echo json_encode(["site" => getenv("I"), "hostname" => getenv("H"), "environment" => "testing", "repo" => getenv("R"), "branch" => getenv("B"), "auto_deploy" => true, "php" => "default", "web_dir" => "public", "shared_paths" => ".env", "keep_releases" => 4, "base_path" => "", "script" => getenv("S")]);'
 }
 OUT=$(api save_site "" "$(site_payload other.test https://github.com/acme/app.git main "$SCRIPT")")
 assert_contains "$OUT" "Site created" "new site created through the API"
 assert_eq "$(jget "$OUT" site.id)" other-test "the new site id is returned"
 assert_eq "$(json "$DATA/sites.json" sites.other-test.base_path)" "$HOME_DIR/domains/other.test" "default base path"
+OUT=$(api save_site "" '{"site":"other-test","hostname":"other.test","environment":"testing","repo":"acme/app","branch":"main","web_dir":"public","shared_paths":".env","keep_releases":4,"base_path":"~/domains/other.test","script":"","slack_notify":"failures","slack_webhook":"https://hooks.slack.com/services/T1/B3/other","panel_url":"https://second.test:2222"}')
+assert_contains "$OUT" "Site saved" "a site can be saved with its own webhook"
+OUT=$(api site_form "site=other-test")
+assert_eq "$(jget "$OUT" slack_webhook),$(jget "$OUT" site.slack_notify)" "https://hooks.slack.com/services/…ther,failures" "the form shows it masked, with the choice"
+assert_eq "$(json "$DATA/credentials.json" slack.panel)" https://da.test:2222 "the saved DirectAdmin address is kept"
+OUT=$(api save_site "" "$(site_payload other.test acme/app main "$SCRIPT" other-test)")
+assert_contains "$OUT" "Site saved" "a client that does not know the Slack fields can save"
+assert_eq "$(json "$DATA/sites.json" sites.other-test.slack_notify)" failures "and keeps the Slack choice"
 assert_eq "$(json "$DATA/sites.json" sites.other-test.repo)" "acme/app" "repository URL normalised"
 assert_eq "$(json "$DATA/sites.json" sites.other-test.script)" "${SCRIPT%$'\n'}" "deploy script survived the round trip byte-for-byte"
 OUT=$(api save_site "" "$(site_payload evil.test acme/missing main)")
@@ -621,7 +690,7 @@ mkdir -p "$HOME_DIR/domains/mono.test"
 MB=$HOME_DIR/domains/mono.test
 MSTATE=$DATA/state/mono-test.json
 MSCRIPT=$'$CREATE_RELEASE()\ncd $DEPLOY_RELEASE_DIRECTORY\ntest -f artisan\ntest -f public/index.php\n$ACTIVATE_RELEASE()\n$RESTART_QUEUES()\n'
-OUT=$(api save_site "" "$(S="$MSCRIPT" "$PHP" -r 'echo json_encode(["site" => "", "hostname" => "mono.test", "environment" => "testing", "repo" => "acme/mono", "branch" => "main", "auto_deploy" => true, "php" => "default", "app_dir" => "/website/", "web_dir" => "public", "shared_paths" => ".env\nstorage", "shared_dir" => "shared", "keep_releases" => 3, "base_path" => "", "script" => getenv("S")]);')")
+OUT=$(api save_site "" "$(S="$MSCRIPT" "$PHP" -r 'echo json_encode(["site" => getenv("I"), "hostname" => "mono.test", "environment" => "testing", "repo" => "acme/mono", "branch" => "main", "auto_deploy" => true, "php" => "default", "app_dir" => "/website/", "web_dir" => "public", "shared_paths" => ".env\nstorage", "shared_dir" => "shared", "keep_releases" => 3, "base_path" => "", "script" => getenv("S")]);')")
 assert_contains "$OUT" "Site created" "a site with an application directory is created through the API"
 assert_eq "$(json "$DATA/sites.json" sites.mono-test.app_dir)" website "the application directory is saved without slashes"
 runner --site=mono-test >/dev/null
