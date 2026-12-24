@@ -10,6 +10,7 @@ namespace GitDeploy;
  */
 final class UserApi extends JsonApi
 {
+    private const BAD_WEBHOOK = 'Use an incoming webhook URL from Slack, such as https://hooks.slack.com/services/T…/B…/….';
     public const ENV_MAX = 65536;
     private const LOG_TAIL = 512 * 1024;
     private const LOG_CHUNK = 256 * 1024;
@@ -64,6 +65,9 @@ final class UserApi extends JsonApi
             'stop_command' => fn (array $p): array => $this->stopCommand($p),
             'save_token' => fn (array $p): array => $this->saveToken($p),
             'remove_token' => fn (array $p): array => $this->removeToken(),
+            'save_slack' => fn (array $p): array => $this->saveSlack($p),
+            'remove_slack' => fn (array $p): array => $this->removeSlack(),
+            'test_slack' => fn (array $p): array => $this->testSlack(),
         ];
     }
 
@@ -105,6 +109,7 @@ final class UserApi extends JsonApi
             'env_shared' => in_array('.env', $site->sharedPaths, true),
             'env_exists' => is_file($site->sharedDir() . '/.env'),
             'has_token' => $this->creds->tokenFor($site->id) !== null,
+            'slack_error' => Slack::lastError($site, $state, $this->creds->slackWebhookFor($site->id)),
             'docroot_rule' => Docroot::httpdRule($site, Domains::forHome($this->ud->home)),
             'workers' => $this->workerStatus($site),
         ];
@@ -188,6 +193,7 @@ final class UserApi extends JsonApi
             $site->hostname = strtolower($this->req->query('hostname'));
         }
         $siteToken = $existing !== null ? $this->creds->siteToken($existing->id) : null;
+        $siteWebhook = $existing !== null ? $this->creds->siteSlackWebhook($existing->id) : null;
         return [
             'site' => $this->siteDto($site, true),
             'is_new' => $existing === null,
@@ -199,6 +205,8 @@ final class UserApi extends JsonApi
             'shared_dir_locked' => $existing !== null && (new Releases($existing->basePath))->currentId() !== null,
             'site_token' => $siteToken !== null ? Credentials::mask($siteToken) : null,
             'has_default_token' => $this->creds->defaultToken() !== null,
+            'slack_webhook' => $siteWebhook !== null ? Slack::mask($siteWebhook) : null,
+            'has_default_slack' => $this->creds->slackWebhook() !== null,
             'home' => $this->ud->home,
             'default_script' => ScriptBuilder::defaultScript($this->env),
             'outdated_script' => $existing !== null && ScriptBuilder::isPreviousDefault($existing->script),
@@ -462,6 +470,7 @@ final class UserApi extends JsonApi
         return [
             'token' => $token !== null ? Credentials::mask($token) : null,
             'has_token' => $token !== null,
+            'slack' => $this->slackData(),
             'server' => [
                 'poll_interval' => $this->settings->int('poll_interval'),
                 'deploy_timeout' => $this->settings->int('deploy_timeout'),
@@ -490,6 +499,10 @@ final class UserApi extends JsonApi
         if ($tokenInput !== '' && !Validate::token($tokenInput)) {
             $errors['site_token'] = 'This does not look like a GitHub token.';
         }
+        $webhookInput = trim(self::str($p, 'slack_webhook'));
+        if ($webhookInput !== '' && !Validate::slackWebhook($webhookInput)) {
+            $errors['slack_webhook'] = self::BAD_WEBHOOK;
+        }
         if ($errors !== []) {
             throw ApiError::validation($errors);
         }
@@ -507,6 +520,15 @@ final class UserApi extends JsonApi
             $this->creds->setSite($site->id, $tokenInput);
         } elseif ($clearToken) {
             $this->creds->setSite($site->id, null);
+        }
+        if ($webhookInput !== '') {
+            $this->creds->setSiteSlackWebhook($site->id, $webhookInput);
+            // The address the browser uses; one saved under Settings stays.
+            if ($this->creds->panelUrl() === null) {
+                $this->creds->setPanelUrl(Validate::panelUrl(self::str($p, 'panel_url')));
+            }
+        } elseif (!empty($p['clear_slack_webhook'])) {
+            $this->creds->setSiteSlackWebhook($site->id, null);
         }
         $sourceChanged = $existing === null
             || $existing->repo !== $site->repo
@@ -599,6 +621,7 @@ final class UserApi extends JsonApi
         }
         $this->sites->delete($site->id);
         $this->creds->setSite($site->id, null);
+        $this->creds->setSiteSlackWebhook($site->id, null);
         foreach ([$this->ud->stateFile($site->id), $this->ud->stateFile($site->id) . '.lock', $this->ud->queueFile($site->id), $this->ud->lockFile($site->id), $this->ud->commandLockFile($site->id)] as $f) {
             @unlink($f);
         }
@@ -750,6 +773,55 @@ final class UserApi extends JsonApi
     {
         $this->creds->setDefault(null);
         return ['token' => null, 'has_token' => false, 'message' => 'GitHub token removed.'];
+    }
+
+    /** @return array{webhook:?string, panel_url:?string} */
+    private function slackData(): array
+    {
+        $webhook = $this->creds->slackWebhook();
+        return ['webhook' => $webhook !== null ? Slack::mask($webhook) : null, 'panel_url' => $this->creds->panelUrl()];
+    }
+
+    /** The global webhook (empty keeps the saved one) and the DirectAdmin address (empty: no links). */
+    private function saveSlack(array $p): array
+    {
+        $errors = [];
+        $webhook = trim(self::str($p, 'webhook'));
+        if ($webhook !== '' && !Validate::slackWebhook($webhook)) {
+            $errors['webhook'] = self::BAD_WEBHOOK;
+        }
+        $panelInput = trim(self::str($p, 'panel_url'));
+        $panel = Validate::panelUrl($panelInput);
+        if ($panelInput !== '' && $panel === null) {
+            $errors['panel_url'] = 'Use only the address and port, such as https://server.example.com:2222.';
+        }
+        if ($errors !== []) {
+            throw ApiError::validation($errors);
+        }
+        if ($webhook !== '') {
+            $this->creds->setSlackWebhook($webhook);
+        }
+        $this->creds->setPanelUrl($panel);
+        return ['slack' => $this->slackData(), 'message' => 'Slack settings saved.'];
+    }
+
+    private function removeSlack(): array
+    {
+        $this->creds->setSlackWebhook(null);
+        return ['slack' => $this->slackData(), 'message' => 'Slack webhook removed.'];
+    }
+
+    private function testSlack(): array
+    {
+        $webhook = $this->creds->slackWebhook();
+        if ($webhook === null) {
+            throw new ApiError(400, 'no_webhook', 'Save a Slack webhook first.');
+        }
+        $error = (new Slack($this->env, $this->ud))->send($webhook, Slack::testMessage($this->ud->user));
+        if ($error !== null) {
+            throw new ApiError(400, 'slack_failed', $error);
+        }
+        return ['message' => 'Test message sent. Check the Slack channel.'];
     }
 
     // -------------------------------------------------------------- helpers

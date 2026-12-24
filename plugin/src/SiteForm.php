@@ -109,6 +109,16 @@ final class SiteForm
             }
         }
 
+        // Not posted (older API clients): keep the current setting.
+        if ($req->has('slack_notify')) {
+            $notify = $req->input('slack_notify');
+            if (in_array($notify, Site::SLACK_NOTIFY, true)) {
+                $site->slackNotify = $notify;
+            } else {
+                $errors['slack_notify'] = 'Choose which results to send to Slack.';
+            }
+        }
+
         $max = $this->settings->int('max_keep_releases');
         $keep = $req->input('keep_releases');
         $site->keepReleases = is_numeric($keep) ? (int) $keep : $this->settings->int('keep_releases');

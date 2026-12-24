@@ -25,6 +25,8 @@ bin/runner.php (as the user), per site:
 
 Root never runs user code and never reads files the user controls. It only checks whether `~/.laravel-github-deploy/sites.json` exists (and, for queue workers, when it changed), starts `runuser`, parses the runner's stdout, reloads PHP-FPM versions taken from an allow-list, and writes systemd units or Supervisor programs whose workers run as the user. See [Queue workers](queue-workers.md).
 
+The runner also sends [Slack notifications](slack.md), as the user, once a result has been recorded.
+
 [Artisan commands](artisan.md) do not go through cron: the user API starts them directly, as the user.
 
 ## Interface and API
@@ -33,7 +35,7 @@ The interface is a Vue 3 app (`ui/`, built into `plugin/images/app.js` and `app.
 
 ```
 GET  api.raw?action=overview|site|site_form|refs|env|log|app_log|commands|command_log|settings|csrf
-POST api.raw?action=save_site|check_repo|deploy|deploy_ref|rollback|cancel_queue|run_command|stop_command|…   body: csrf=…&payload=<base64url JSON>
+POST api.raw?action=save_site|check_repo|deploy|deploy_ref|rollback|cancel_queue|run_command|stop_command|save_slack|test_slack|…   body: csrf=…&payload=<base64url JSON>
 ```
 
 Writes carry the CSRF token and their data as one base64url-encoded JSON field, so deploy scripts and `.env` files arrive byte-for-byte whatever DirectAdmin does to POST data. Errors come back as `{"ok":false,"error":{"code","message","fields"}}` with a matching HTTP status (`422` validation, `409` busy, `403` csrf, …).

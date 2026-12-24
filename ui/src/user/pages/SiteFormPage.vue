@@ -2,7 +2,7 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ApiError, toApiError } from '../../api/client'
-import type { Environment, Message, RepoCheck, SiteFormData, WorkerGroup } from '../../api/types'
+import type { Environment, Message, RepoCheck, SiteFormData, SlackNotify, WorkerGroup } from '../../api/types'
 import Alert from '../../components/Alert.vue'
 import AsyncButton from '../../components/AsyncButton.vue'
 import CodeEditor from '../../components/CodeEditor.vue'
@@ -18,11 +18,13 @@ import { toasts } from '../../composables/toasts'
 import { useSaveShortcut, useUnsavedGuard } from '../../composables/unsaved'
 import { api } from '../../services'
 import {
+  BAD_SLACK_WEBHOOK,
   defaultBase,
   domainOwner,
   isBranch,
   isHostname,
   isSharedDirName,
+  isSlackWebhook,
   isToken,
   normalizeRepo,
   RESERVED_NAMES,
@@ -58,6 +60,9 @@ const form = reactive({
   script: '',
   site_token: '',
   clear_site_token: false,
+  slack_notify: 'all' as SlackNotify,
+  slack_webhook: '',
+  clear_slack_webhook: false,
   workers: [] as WorkerGroup[],
 })
 const errors = reactive<Record<string, string>>({})
@@ -85,6 +90,9 @@ watch(meta, (m) => {
     script: s.script ?? m.default_script,
     site_token: '',
     clear_site_token: false,
+    slack_notify: s.slack_notify ?? 'all',
+    slack_webhook: '',
+    clear_slack_webhook: false,
     workers: (s.workers ?? []).map((g) => ({ ...g })),
   })
   snapshot.value = JSON.stringify(form)
@@ -239,6 +247,9 @@ function check(field: string): void {
     case 'site_token':
       msg = form.site_token.trim() !== '' && !isToken(form.site_token.trim()) ? 'This does not look like a GitHub token.' : null
       break
+    case 'slack_webhook':
+      msg = form.slack_webhook.trim() !== '' && !isSlackWebhook(form.slack_webhook.trim()) ? BAD_SLACK_WEBHOOK : null
+      break
     case 'script':
       msg = scriptError(form.script)
       break
@@ -250,7 +261,7 @@ function check(field: string): void {
   }
 }
 
-const CHECKED = ['hostname', 'repo', 'branch', 'shared_dir', 'keep_releases', 'site_token', 'script']
+const CHECKED = ['hostname', 'repo', 'branch', 'shared_dir', 'keep_releases', 'site_token', 'slack_webhook', 'script']
 
 function validateAll(): boolean {
   CHECKED.forEach(check)
@@ -448,6 +459,8 @@ const save = useTask(async () => {
       hostname: host.value,
       repo: normalizedRepo.value ?? form.repo,
       site_token: form.site_token.trim(),
+      slack_webhook: form.slack_webhook.trim(),
+      panel_url: window.location.origin,
     })
     snapshot.value = JSON.stringify(form)
     toasts.success(res.message)
@@ -882,6 +895,45 @@ const back = computed(() => (siteId ? { to: { name: 'site', query: { site: siteI
       <label v-if="meta.site_token" class="gd-check">
         <input v-model="form.clear_site_token" type="checkbox" @change="checkRepo()" />
         Remove the site token and use the default token
+      </label>
+    </section>
+
+    <section class="gd-card">
+      <h2>Slack notifications</h2>
+      <FormField id="gd-slack-notify" label="Send to Slack" :error="errors.slack_notify">
+        <select id="gd-slack-notify" v-model="form.slack_notify">
+          <option value="all">All results</option>
+          <option value="failures">Failures only</option>
+          <option value="off">Off</option>
+        </select>
+        <template #hint>
+          <template v-if="meta.slack_webhook && !form.clear_slack_webhook">Sent to this site's own webhook.</template>
+          <template v-else-if="meta.has_default_slack">Sent to your webhook from Settings, unless you enter one for this site.</template>
+          <template v-else>
+            Nothing is sent yet: add a webhook in <RouterLink :to="{ name: 'settings' }">Settings</RouterLink>, or enter one for this site.
+          </template>
+        </template>
+      </FormField>
+      <FormField
+        id="gd-slack-webhook"
+        :label="meta.slack_webhook ? `Replace the site webhook (currently ${meta.slack_webhook})` : 'Webhook URL for this site'"
+        optional
+        :error="errors.slack_webhook"
+        hint="Used instead of your webhook from Settings, for example to post in another channel."
+      >
+        <input
+          id="gd-slack-webhook"
+          v-model="form.slack_webhook"
+          type="password"
+          autocomplete="new-password"
+          placeholder="https://hooks.slack.com/services/…"
+          spellcheck="false"
+          @blur="check('slack_webhook')"
+        />
+      </FormField>
+      <label v-if="meta.slack_webhook" class="gd-check">
+        <input v-model="form.clear_slack_webhook" type="checkbox" />
+        Remove the site webhook and use the one from Settings
       </label>
     </section>
 

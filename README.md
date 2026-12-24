@@ -10,7 +10,7 @@ Each site follows a branch, GitHub pre-releases or GitHub releases. The plugin b
 - Linux with `runuser`, `timeout` and `setsid` (util-linux / coreutils).
 - PHP 8.3 or newer at `/usr/local/bin/php` (CustomBuild), with the curl and posix extensions. The plugin runs PHP with its own `php.ini`, so `disable_functions` hardening in the server's php.ini does not affect it.
 - git 2.31 or newer.
-- Outbound HTTPS to `api.github.com` and `github.com`.
+- Outbound HTTPS to `api.github.com` and `github.com`, and to `hooks.slack.com` for Slack notifications (optional).
 - Composer is used from `/usr/local/bin/composer`. If it is missing, `install.sh` downloads `composer.phar` and verifies its SHA-256.
 - Supervisor, *optional*: only when the admin chooses it to run queue workers instead of systemd. See [Installing Supervisor](docs/queue-workers.md#installing-supervisor).
 - Node.js 22 or newer with npm, *optional*: only for apps that build frontend assets during the deploy. It can be installed system-wide, set by the admin, or installed per user with nvm. See [Node.js](docs/deploy-scripts.md#nodejs).
@@ -103,6 +103,7 @@ New versions come from GitHub through DirectAdmin's own Plugin Manager. `plugin.
 - Read the app's own Laravel logs (`storage/logs/*.log` of the live release) and follow new lines as they are written. The plugin only reads them.
 - Keep queue workers running per site, as the user, under systemd or Supervisor (the admin's choice). Their state and log are on the site page. See [Queue workers](docs/queue-workers.md).
 - Run Artisan commands in the live release without SSH, such as `migrate:status`, `optimize:clear` or `queue:restart`, and follow their output live. See [Artisan commands](docs/artisan.md).
+- Send deployment results to Slack, with one webhook for all sites or one per site. See [Slack notifications](docs/slack.md).
 - Admins get an overview of every site plus global settings and per-user access.
 - A Vue interface that keeps you informed: deployments are followed live from *queued* to *live* with a running log, every action shows what it is doing and how it went, and destructive actions ask first.
 
@@ -114,6 +115,7 @@ More detail:
 | [docs/document-root.md](docs/document-root.md) | pointing a domain or subdomain at `current/public` |
 | [docs/artisan.md](docs/artisan.md) | running Artisan commands from the plugin |
 | [docs/queue-workers.md](docs/queue-workers.md) | queue workers under systemd or Supervisor |
+| [docs/slack.md](docs/slack.md) | deployment results in Slack |
 | [docs/admin-settings.md](docs/admin-settings.md) | admin settings, access, who owns `data/`, where files are stored |
 | [docs/how-it-works.md](docs/how-it-works.md) | cron, dispatcher, worker and runner; the JSON API; the layout of a site |
 

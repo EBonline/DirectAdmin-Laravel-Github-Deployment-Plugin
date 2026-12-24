@@ -18,6 +18,7 @@ final class State
         'last_handled' => null,  // target id last deployed automatically / via "Deploy now"
         'running' => null,       // {id, started_at} while a deploy runs
         'history' => [],         // newest first
+        'slack_error' => null,   // {message, at, webhook} when the last Slack message failed (see Slack)
         'docroot' => null,       // {ok, message, checked_at}
         'commands' => [],        // Artisan commands, newest first (see Artisan)
         'command_running' => null, // {id, started_at, pgid, stop_requested} while one runs

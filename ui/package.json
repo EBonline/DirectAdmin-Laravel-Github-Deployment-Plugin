@@ -1,7 +1,7 @@
 {
   "name": "laravel-github-deploy-ui",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.9.0",
   "type": "module",
   "description": "Vue interface of the Laravel Github deploy DirectAdmin plugin. Builds into ../plugin/images.",
   "engines": {
@@ -25,5 +25,11 @@
     "vite": "8.3.8",
     "vitest": "5.1.2",
     "vue-tsc": "3.3.14"
+  },
+  "overrides": {
+    "js-beautify": {
+      "glob": "15.0.10",
+      "editorconfig": "4.0.3"
+    }
   }
 }

@@ -244,7 +244,8 @@ final class Runner
         }
         $releases = new Releases($site->basePath);
         $current = $releases->currentId();
-        State::update($this->ud, $site->id, static function (array $s) use ($releases, $current): array {
+        $interrupted = [];
+        State::update($this->ud, $site->id, static function (array $s) use ($releases, $current, &$interrupted): array {
             foreach ($s['history'] as $i => $h) {
                 if (($h['status'] ?? '') !== 'running') {
                     continue;
@@ -254,6 +255,7 @@ final class Runner
                 $s['history'][$i]['activated'] = $activated;
                 $s['history'][$i]['error'] = 'The deployment was interrupted.';
                 $s['history'][$i]['finished_at'] = time();
+                $interrupted[] = $s['history'][$i];
                 if (!$activated && is_string($h['release'] ?? null)) {
                     try {
                         $releases->remove($h['release']);
@@ -264,6 +266,9 @@ final class Runner
             $s['running'] = null;
             return $s;
         });
+        foreach ($interrupted as $entry) {
+            (new Slack($this->env, $this->ud))->notify($site, $entry);
+        }
     }
 
     /** Compact, non-sensitive status for the admin overview. */

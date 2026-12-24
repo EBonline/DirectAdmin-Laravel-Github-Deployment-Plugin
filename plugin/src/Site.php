@@ -15,6 +15,9 @@ final class Site
      */
     public const RESERVED_NAMES = ['releases', 'current', 'public_html', 'private_html'];
 
+    /** Deployment results sent to Slack. */
+    public const SLACK_NOTIFY = ['all', 'failures', 'off'];
+
     public string $id = '';
     public string $hostname = '';
     public string $basePath = '';
@@ -34,6 +37,8 @@ final class Site
     public int $keepReleases = 5;
     public string $script = '';
     public int $createdAt = 0;
+    /** Which results go to Slack (SLACK_NOTIFY); nothing is sent without a webhook. */
+    public string $slackNotify = 'all';
     /** @var list<array> queue worker groups (WorkerGroup), run by the admin's process manager */
     public array $workers = [];
 
@@ -58,6 +63,8 @@ final class Site
         $s->keepReleases = max(1, (int) ($a['keep_releases'] ?? 5));
         $s->script = (string) ($a['script'] ?? '');
         $s->createdAt = (int) ($a['created_at'] ?? 0);
+        $notify = $a['slack_notify'] ?? null;
+        $s->slackNotify = in_array($notify, self::SLACK_NOTIFY, true) ? $notify : 'all';
         $s->workers = WorkerGroup::cleanList($a['workers'] ?? []);
         return $s;
     }
@@ -80,6 +87,7 @@ final class Site
             'keep_releases' => $this->keepReleases,
             'script' => $this->script,
             'created_at' => $this->createdAt,
+            'slack_notify' => $this->slackNotify,
             'workers' => $this->workers,
         ];
     }

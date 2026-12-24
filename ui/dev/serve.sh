@@ -25,6 +25,7 @@ export GIT_DEPLOY_TEST_MODE=1
 export GIT_DEPLOY_HOME=$FIX/home
 export GIT_DEPLOY_PLUGIN_DATA=$FIX/plugin-data
 export GIT_DEPLOY_API_BASE=http://127.0.0.1:$FAKE_PORT
+export GIT_DEPLOY_SLACK_BASE=http://127.0.0.1:$FAKE_PORT/slack
 export GIT_DEPLOY_CLONE_BASE=file://$FIX/remotes
 export GIT_DEPLOY_PHP_BIN=$PHP
 export GIT_DEPLOY_COMPOSER=$FIX/bin/composer
